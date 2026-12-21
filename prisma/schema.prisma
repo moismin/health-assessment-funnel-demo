@@ -1,0 +1,104 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum SessionStatus {
+  draft
+  completed
+
+  @@map("session_status")
+}
+
+enum SubscriptionStatus {
+  inactive
+  active
+
+  @@map("subscription_status")
+}
+
+enum AssessmentStep {
+  profile
+  body
+  activity
+
+  @@map("assessment_step")
+}
+
+model User {
+  id        String              @id @default(uuid()) @db.Uuid
+  createdAt DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  sessions  AssessmentSession[]
+
+  @@map("users")
+}
+
+model AssessmentSession {
+  id                  String             @id @default(uuid()) @db.Uuid
+  userId              String             @map("user_id") @db.Uuid
+  status              SessionStatus      @default(draft)
+  version             Int                @default(0)
+  questionnaireVersion String            @default("v1") @map("questionnaire_version")
+  createdAt           DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+  user                User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  token               SessionToken?
+  answers             AssessmentAnswer[]
+  result              AssessmentResult?
+  subscription        Subscription?
+
+  @@index([userId, updatedAt], map: "idx_sessions_user_updated")
+  @@map("assessment_sessions")
+}
+
+model SessionToken {
+  tokenHash String            @id @map("token_hash") @db.Char(64)
+  sessionId String            @unique @map("session_id") @db.Uuid
+  createdAt DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  session   AssessmentSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@map("session_tokens")
+}
+
+model AssessmentAnswer {
+  sessionId String            @map("session_id") @db.Uuid
+  stepKey   AssessmentStep    @map("step_key")
+  data      Json              @map("data_json") @db.JsonB
+  version   Int
+  updatedAt DateTime          @map("updated_at") @db.Timestamptz(6)
+  session   AssessmentSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@id([sessionId, stepKey])
+  @@index([sessionId], map: "idx_answers_session")
+  @@map("assessment_answers")
+}
+
+model AssessmentResult {
+  id                  String            @id @default(uuid()) @db.Uuid
+  sessionId           String            @unique @map("session_id") @db.Uuid
+  bmi                 Decimal           @db.Decimal(4, 1)
+  recommendedCalories Int               @map("recommended_calories")
+  targetDate          DateTime?         @map("target_date") @db.Date
+  trajectory          Json              @map("trajectory_json") @db.JsonB
+  algorithmVersion    String            @map("algorithm_version")
+  inputs              Json              @map("inputs_json") @db.JsonB
+  createdAt           DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  session             AssessmentSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@map("assessment_results")
+}
+
+model Subscription {
+  id          String             @id @default(uuid()) @db.Uuid
+  sessionId   String             @unique @map("session_id") @db.Uuid
+  status      SubscriptionStatus @default(inactive)
+  activatedAt DateTime?          @map("activated_at") @db.Timestamptz(6)
+  updatedAt   DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+  session     AssessmentSession  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@map("subscriptions")
+}

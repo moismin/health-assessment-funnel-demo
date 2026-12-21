@@ -1,0 +1,12 @@
+node_modules/
+data/*.sqlite
+data/*.sqlite-shm
+data/*.sqlite-wal
+data/pglite/
+.cookies.txt
+.npm-cache/
+coverage/
+【睿迄科技】全栈开发2天挑战.docx
+.env
+.env.*
+!.env.example

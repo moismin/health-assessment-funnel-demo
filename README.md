@@ -1,0 +1,105 @@
+# 衡好健康测评原型
+
+一个可本机运行的健康测评 funnel 原型，覆盖分步保存、进度恢复、服务端评估、免费/会员结果差异和模拟支付。界面使用原生 HTML/CSS/JavaScript，服务端使用 Node.js + TypeScript + Prisma。无 `DATABASE_URL` 时，开发服务器用项目内持久化 PGlite 提供 PostgreSQL wire protocol；配置 `DATABASE_URL` 后，Prisma 可连接标准 PostgreSQL。
+
+## 本机运行
+
+要求 Node.js 24 或更新版本。第一次在项目目录安装依赖并生成 Prisma Client：
+
+```powershell
+npm ci
+npm run db:generate
+npm run dev
+```
+
+打开 <http://127.0.0.1:3000>。第一次访问会创建匿名测评 session；按步骤填写后刷新页面，可以从数据库恢复已保存答案。结束时先看到免费结果，再点“模拟解锁完整计划”验证 `/api/pay` 的状态变化。首次本地运行时，PGlite 会在 `data/pglite/` 初始化数据库并执行迁移 SQL；该目录已加入 Git 忽略规则。
+
+本地开发默认使用持久化 PGlite 数据目录及 `PGHOST=127.0.0.1`、`PGPORT=55432`。已有 PostgreSQL 时可先设置 `$env:DATABASE_URL='postgresql://USER:PASSWORD@HOST:5432/DB?schema=public'`，再运行 `npm run db:migrate` 和 `npm run start`。可用 `PORT`、`HOST`、`PGHOST`、`PGPORT`、`DATABASE_URL` 环境变量配置服务。HTTP 服务默认只绑定 `127.0.0.1`；部署到公网前需配置 HTTPS、生产环境 cookie 和数据库凭据，不能直接对外暴露 PGlite 开发 socket。
+
+## 功能与接口
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| `POST` | `/api/sessions` | 创建匿名测评 session，返回 session ID，并设置 HttpOnly cookie |
+| `GET` | `/api/sessions/current` | 恢复当前 session 的答案、版本和会员状态 |
+| `PUT` | `/api/sessions/current/steps/:stepKey` | 增量保存 `profile`、`body` 或 `activity`；用 JSON `version` 或 `If-Match` 做乐观并发控制 |
+| `POST` | `/api/sessions/current/complete` | 检查全部步骤后由服务端计算和保存结果 |
+| `GET` | `/api/sessions/current/result` | 未订阅时只返回预览字段；订阅后才返回日期、曲线和输入快照 |
+| `POST` | `/api/pay` | 模拟支付并激活当前 session 的订阅；拒绝客户端传入会员状态 |
+| `GET` | `/api/health` | 健康检查 |
+
+API 错误统一返回 `{ "error": { "code": "...", "message": "..." } }`。session cookie 中的随机 token 只存浏览器；数据库仅保存 token 的 SHA-256 哈希。结果接口由服务端分别组装 preview/full 响应，非会员响应本身不含 `targetDate`、`trajectory` 或 `inputs`，不只是前端遮挡。
+
+### 数据关系
+
+```mermaid
+erDiagram
+  USER ||--o{ ASSESSMENT_SESSION : owns
+  ASSESSMENT_SESSION ||--|| SESSION_TOKEN : authenticates
+  ASSESSMENT_SESSION ||--o{ ASSESSMENT_ANSWER : saves
+  ASSESSMENT_SESSION ||--o| ASSESSMENT_RESULT : calculates
+  ASSESSMENT_SESSION ||--|| SUBSCRIPTION : gates
+```
+
+Prisma schema 和 PostgreSQL migration 定义 `users`、`assessment_sessions`、`session_tokens`、`assessment_answers`、`assessment_results` 和 `subscriptions` 六张表。字段、关系、复合主键、唯一约束、索引和级联行为见 [`docs/database-schema.md`](docs/database-schema.md)。答案以 `(session_id, step_key)` 为唯一键，使用当前版本号更新会 upsert；带旧版本号的重试返回 `409`，目前没有 `Idempotency-Key` 机制。session 的 `version` 用于拒绝陈旧页面覆盖新答案。结果保存输入快照、算法版本和曲线，方便复现。
+
+### 模拟支付调用
+
+下面命令使用同一个 cookie jar。先建 session，再依次保存三步（版本号从 0 递增到 3），最后完成测评、读取免费结果、模拟支付并读取完整结果。Windows PowerShell 请用 `curl.exe`，避免命中 PowerShell 的 `curl` 别名。
+
+```bash
+BASE=http://127.0.0.1:3000
+JAR=.cookies.txt
+
+curl -sS -c "$JAR" -b "$JAR" -H 'Content-Type: application/json' -d '{}' "$BASE/api/sessions"
+curl -sS -c "$JAR" -b "$JAR" -X PUT -H 'Content-Type: application/json' -d '{"version":0,"data":{"gender":"female","goal":"lose_weight"}}' "$BASE/api/sessions/current/steps/profile"
+curl -sS -c "$JAR" -b "$JAR" -X PUT -H 'Content-Type: application/json' -d '{"version":1,"data":{"age":28,"heightCm":168,"weightKg":70,"targetWeightKg":64}}' "$BASE/api/sessions/current/steps/body"
+curl -sS -c "$JAR" -b "$JAR" -X PUT -H 'Content-Type: application/json' -d '{"version":2,"data":{"frequency":"moderate"}}' "$BASE/api/sessions/current/steps/activity"
+curl -sS -c "$JAR" -b "$JAR" -X POST -H 'Content-Type: application/json' -d '{"version":3}' "$BASE/api/sessions/current/complete"
+curl -sS -b "$JAR" "$BASE/api/sessions/current/result"
+curl -sS -c "$JAR" -b "$JAR" -X POST -H 'Content-Type: application/json' -d '{}' "$BASE/api/pay"
+curl -sS -b "$JAR" "$BASE/api/sessions/current/result"
+```
+
+每次新建的 session ID 都不同；这一版没有共享线上数据库或固定的已支付测试 session。用上面的脚本生成本地 session，可以直接比较支付前后的返回。
+
+## 算法假设
+
+- 仅接收成人测评：年龄 18–100 岁（整数）、身高 120–230 cm、体重和目标体重 30–300 kg；身高和体重最多保留 1 位小数。服务端拒绝非有限数字、额外字段和无效枚举。
+- 目标体重需在当前体重的 70%–130% 范围内；减重/增重目标方向必须与目标一致；维持目标与当前体重的差值不超过 3%。这些是本原型的输入边界，不是医学标准。
+- BMI = 体重(kg) / 身高(m)²。
+- 热量是透明的演示估算：静息估值 `10×体重 + 6.25×身高 - 5×年龄 - 78`，其中 `-78` 是 Mifflin–St Jeor 两个常见性别系数 `+5` 与 `-161` 的中点，不按性别答案切换系数。再乘活动系数（1.2 / 1.375 / 1.55 / 1.725），按减重、维持或增重分别调整 -300 / 0 / +300 千卡，最后限制在 1200–4500。该估算未经过临床验证，限制值也不是个体化处方。
+- 预测速度按每周当前体重的 0.5% 估算，并限制在 0.25–0.75 kg/周；目标日期是该假设下的推算，不是保证。
+
+估算仅用于演示产品流程，不是营养处方或医疗建议。真实产品应由合格专业人员审定算法与边界后再开放使用。
+
+## 自动化测试
+
+```powershell
+npm test
+```
+
+当前有 19 个单元及 HTTP/Prisma 集成测试，涵盖 BMI 和摄入公式、预测日期、输入边界、精度、目标合理性、热量上下限、逐步保存与恢复、乱序提交、版本冲突、session cookie 隔离、异常请求、缺步骤时拒绝完成、支付前后权限响应、重复支付以及 PostgreSQL DDL 表/索引/约束。API 集成测试通过 Prisma Client 连接本地 PGlite PostgreSQL-wire server 并应用 migration SQL；这证明 Prisma CRUD 与该 PostgreSQL 兼容运行时可工作，但仍不是托管 PostgreSQL 的线上验证。另有 `npm run typecheck` 静态类型检查。我也在浏览器里人工走完本项目流程并验证刷新恢复，结果见补充实施记录；这不是 Playwright 自动化覆盖。GitHub Actions workflow 配置在 Node 24 上运行生成客户端、类型检查和测试；尚未推送到 GitHub，因此没有远程执行记录。
+
+## BetterMe 走查
+
+已记录首页年龄选择与可见政策链接，见 [`docs/betterme-walkthrough.md`](docs/betterme-walkthrough.md)。后续题目和订阅前后结果尚未观察；记录中说明了停止原因，未对未见页面做推断。
+
+## AI 协作复盘
+
+- AI 协助把题目拆成 session/答案/结果/订阅数据关系、接口契约、算法纯函数和对应测试用例；本地执行测试后再根据实际行为调整。
+- 我采用了版本号乐观锁、答案 upsert 和免费/会员两种服务端响应投影。测试不只检查页面是否隐藏曲线，也检查免费 JSON 中没有 `trajectory`、`targetDate` 和输入快照。
+- 一开始 npm 默认源解析 Prisma 包很慢，Docker 服务也未启动；随后切换到可用的 npm 镜像、将 Prisma binary mirror 配到对应镜像，并手动完成 Prisma engines 下载，最终成功生成 Prisma Client 和接通本地 PGlite。PGlite 的 PostgreSQL-wire 兼容用于本地开发与测试；正式托管 PostgreSQL 未在当前环境验证，仍需配置数据库后运行 migration 和线上 smoke test。
+- 算法中的性别中性估值、摄入量上下限和目标变化速度都是演示假设，不是临床标准。它们需要产品/专业人员复核后才适合真实用户使用。
+
+## 两天实施思路与顺序
+
+挑战说明的标题和交付要求写“2 天”，文末建议节奏却列出“第 1 天 / 第 2 天 / 第 3 天”。本原型按更严格的 **2 天** 排序，先确保后端闭环和线上演示，弱化像素级 UI；拆分与本次代码对应的任务见 [`docs/implementation-plan.md`](docs/implementation-plan.md)。
+
+## 第一版范围与尚未完成项
+
+当前运行时已从 SQLite 改为 Prisma Client + PostgreSQL provider；本地/自动化测试使用持久化或临时 PGlite 数据库。Prisma schema 经 CLI 校验，Client 已生成，初始 migration SQL 由 Prisma diff 生成并增加一项自定义版本约束；`prisma migrate deploy` 已对全新临时 PGlite 数据库成功执行，19 项测试和静态类型检查通过。旧 `data/assessment.sqlite` 中关键表均为 0 行，因此本轮没有非空数据需要搬迁；如果以后迁移真实 SQLite 数据，需要另做经过备份和核对的导入脚本。尚未连接真实托管 PostgreSQL；正式投递前仍应配置托管数据库并验证连接、迁移和备份策略。本项目没有公网部署、GitHub 仓库或固定已支付 session，本轮没有生成或虚构这些交付物。
+
+## 本轮补充实施记录
+
+本次对 SQLite→Prisma/PostgreSQL、竞品走查、算法、测试和 schema 图的修改/验证过程记录于 [`docs/implementation-update-2026-12-21.md`](docs/implementation-update-2026-12-21.md)。其中明确区分已经落地的本地 PostgreSQL-wire/PGlite 验证与尚未完成的真实托管 PostgreSQL及 BetterMe 后续页面走查。

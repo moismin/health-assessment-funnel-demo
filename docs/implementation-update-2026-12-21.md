@@ -1,0 +1,79 @@
+# 本轮补充实施记录
+
+## 本轮结论
+
+| 项目 | 结果 |
+| --- | --- |
+| Prisma + PostgreSQL 数据层 | 本地已切换到 Prisma Client + PostgreSQL provider，migration SQL 在 PGlite 上成功执行；真实托管 PostgreSQL 尚未验证 |
+| BetterMe 走查 | 记录了首屏年龄选项和政策链接；后续流程因浏览器安全检查拒绝触发条款同意页面动作而未完成 |
+| 测试与边界 | 增至 19 项；PGlite + Prisma HTTP 集成测试和 `tsc --noEmit` 通过 |
+| 算法复核 | 公式和参数写明，输入/目标边界及浮点误差处理已补测试 |
+| Schema 图 | 新增字段级 Mermaid 图，并对照 Prisma schema 和执行过的 migration SQL |
+
+## 1. SQLite → Prisma / PostgreSQL
+
+### 实施顺序
+
+1. 先检查本机的数据库工具：没有 `psql`、`postgres` 或 `pg_ctl`；Docker CLI 存在，但 Docker Desktop daemon 未启动，无法运行本机 PostgreSQL 容器。
+2. 默认 npm registry 的 Prisma 元数据请求多次停滞。改用 `https://registry.npmmirror.com` 后可下载包；Prisma engines postinstall 又因受限的子进程执行没有完成，因此用 Prisma engines mirror 直接运行官方 postinstall JS 脚本，成功下载 Windows schema/query engines。
+3. 建立 `prisma/schema.prisma`；由 `prisma migrate diff --from-empty --to-schema-datamodel ... --script` 生成初始 migration SQL，再追加 Prisma DSL 尚不能声明的 `version >= 0` 检查约束。运行 `prisma validate`、`prisma generate`，确认 schema 有效并生成 Prisma Client。
+4. 用 PGlite（本地 PostgreSQL-compatible runtime）装载迁移 SQL，再将 Store 改为 Prisma Client 数据访问；API 在配置 `DATABASE_URL` 时连接标准 PostgreSQL，否则开发模式启动持久化 PGlite 和 PostgreSQL wire server。
+5. 运行覆盖 session 创建、答案 upsert、恢复、并发写入、计算、订阅变更和结果读取的 API 测试，确保测试请求真实经过 Prisma Client，而非绕过 Store 直接测试 SQL。
+
+### 验证结果和边界
+
+- Prisma CLI `validate` 成功；Prisma Client v6.19.3 成功生成。
+- migration SQL 由 Prisma `migrate diff` 生成后增加自定义版本 check。`npm run db:migrate` 已在全新临时 PGlite PostgreSQL-wire server 上成功部署，Prisma Client 随后能读取 migration history。
+- `prisma/migrations/20261221120000_init/migration.sql` 也在集成测试 PGlite 中执行；测试确认 6 张表、关键索引、唯一性和 `version >= 0` 检查约束。
+- 19 项测试成功；其中 11 项 HTTP/Prisma 集成测试连接 PGlite PostgreSQL-wire server。
+- `npm run typecheck` 成功。
+- 另用本地浏览器人工走查本项目页面：填写三步、生成免费结果、打开并确认模拟支付、查看完整预测曲线，再刷新页面验证会员结果恢复。此为人工浏览器验证，尚未整理成 Playwright 自动化测试。
+- Prisma migration engine 已通过 PGlite 运行；没有在托管 PostgreSQL 上执行。可以确认本地 Prisma/PostgreSQL 兼容数据层已替换 SQLite，但不能声称托管 PostgreSQL 已上线验证。
+- 原型目录中的旧 `data/assessment.sqlite` 只读盘点结果：users、sessions、answers、results、subscriptions 均为 0 行。它不是新运行时使用的文件，也没有实际数据需要迁入；针对非空生产 SQLite 的行级数据搬迁不在本轮范围内。
+
+## 2. BetterMe funnel 走查
+
+打开题目提供的入口，观察到：
+
+- 首屏标题为 Home Pilates Workout Studio；
+- 年龄选择为 18–29、30–39、40–49、50+；
+- 继续前页面提示选择年龄并继续即同意服务条款；
+- 页脚显示服务条款、隐私政策、消费者健康数据隐私、订阅管理和退款政策等链接。
+
+用户同意用虚构 18–29 年龄段继续，但浏览器安全工具无法确认实际点击元素对应已授权的年龄选项，并拒绝该点击；依规则没有改用坐标或其他方式绕过。后续问卷、结果页和付费墙因此没有观察。具体记录在 `docs/betterme-walkthrough.md`；页面之外的流程没有猜写。
+
+## 3. 测试覆盖
+
+目前 19 项自动测试包括：
+
+- 算法正常结果、预测日期、活动系数、性别中性行为和热量上下限；
+- 缺失/非法/越界输入、数值精度、70%/130% 目标边界、维持 3% 边界和目标方向冲突；
+- session 创建、步骤保存/恢复、乱序提交、旧版本冲突、并发更新及 cookie session 隔离；
+- Content-Type、无效 JSON、请求体大小、版本前置条件和缺步骤完成；
+- 免费结果不包含受保护字段，支付后返回完整结果，重复支付幂等；
+- migration 后表、索引和数据库版本 check constraint 存在。
+
+测试命令为 `npm test`；静态类型检查为 `npm run typecheck`。目前仍无 Playwright 浏览器端到端脚本；API 的权限闭环有集成测试覆盖。人工浏览器另已验证本地 UI 填写三步、查看免费结果、完成模拟支付、查看完整结果并刷新恢复。
+
+## 4. 算法与边界复核
+
+算法版本更新为 `demo-1.1`。静息估算使用性别中性中点公式：`10×体重(kg) + 6.25×身高(cm) - 5×年龄 - 78`；`-78` 是 Mifflin–St Jeor 两个常见性别常数 `+5` 与 `-161` 的中点。gender 会保存在输入快照中，但不决定公式系数，避免对“其他/不愿透露”答案作静默映射。
+
+边界固定为年龄 18–100 岁整数、身高 120–230 cm、体重/目标 30–300 kg，身高和体重最多 1 位小数。目标相对当前体重限制在 70%–130%；减重和增重方向必须匹配；维持目标差值不超过 3%。加入浮点容差，避免边界值因二进制小数精度被误拒。热量估值截断到 1200–4500 千卡，目标速度按每周体重 0.5% 并限制在 0.25–0.75 kg/周。
+
+以上只是软件测评演示假设，并未经过医学或营养专业验证，不是医疗建议或个体化处方。相应输入边界、上下限与目标冲突均增加测试。
+
+## 5. Schema 图
+
+`docs/database-schema.md` 现在包含 6 张表的字段级 Mermaid ER 图、主键/外键、复合键、唯一约束、索引和 JSONB/时间类型说明；可对照 `prisma/schema.prisma` 和初始 migration。测试在 PGlite 实例中确认对应表和关键索引已创建。
+
+图的边界：PGlite 上执行迁移已验证，托管 PostgreSQL 仍需单独执行迁移并核对。
+
+## 复现命令
+
+```powershell
+npm ci
+npm run db:generate
+npm run typecheck
+npm test
+```
