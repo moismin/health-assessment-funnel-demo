@@ -3,25 +3,32 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "A runnable health assessment funnel prototype built with TypeScript, Prisma and PostgreSQL.",
+  "description": "A runnable Next.js App Router health assessment funnel prototype with Prisma and PostgreSQL.",
   "engines": {
     "node": ">=24.0.0"
   },
   "scripts": {
-    "dev": "node --experimental-strip-types src/server.ts",
-    "start": "node --experimental-strip-types src/server.ts",
+    "dev": "node --experimental-strip-types scripts/dev-next.ts",
+    "start": "next start",
+    "build": "prisma generate && next build",
+    "vercel-build": "prisma generate && prisma migrate deploy && next build",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate deploy",
     "test": "node --experimental-strip-types tests/run.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@prisma/client": "^6.19.3"
+    "@prisma/client": "^6.19.3",
+    "next": "^16.5.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.3",
     "@electric-sql/pglite-socket": "^0.3.4",
     "@types/node": "^24.19.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
     "prisma": "^6.19.3",
     "typescript": "^5.9.3"
   }

@@ -2,7 +2,7 @@
 
 [![Test](https://github.com/moismin/health-assessment-funnel-demo/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/moismin/health-assessment-funnel-demo/actions/workflows/test.yml) · [GitHub 仓库](https://github.com/moismin/health-assessment-funnel-demo)（private）
 
-一个可本机运行的健康测评 funnel 原型，覆盖分步保存、进度恢复、服务端评估、免费/会员结果差异和模拟支付。界面使用原生 HTML/CSS/JavaScript，服务端使用 Node.js + TypeScript + Prisma。无 `DATABASE_URL` 时，开发服务器用项目内持久化 PGlite 提供 PostgreSQL wire protocol；配置 `DATABASE_URL` 后，Prisma 可连接标准 PostgreSQL。
+一个可本机运行、可部署到 Vercel 的 Next.js App Router 健康测评 funnel 原型，覆盖分步保存、进度恢复、服务端评估、免费/会员结果差异和模拟支付。前端使用 React/Next.js，API 使用 Next.js Route Handler，数据层使用 Prisma + PostgreSQL。无 `DATABASE_URL` 时，本地 `npm run dev` 用项目内持久化 PGlite 辅助开发；Vercel 部署必须配置托管 PostgreSQL。
 
 ## 本机运行
 
@@ -14,9 +14,9 @@ npm run db:generate
 npm run dev
 ```
 
-打开 <http://127.0.0.1:3000>。第一次访问会创建匿名测评 session；按步骤填写后刷新页面，可以从数据库恢复已保存答案。结束时先看到免费结果，再点“模拟解锁完整计划”验证 `/api/pay` 的状态变化。首次本地运行时，PGlite 会在 `data/pglite/` 初始化数据库并执行迁移 SQL；该目录已加入 Git 忽略规则。
+打开 <http://127.0.0.1:3000>。第一次访问会创建匿名测评 session；按步骤填写后刷新页面，可以从数据库恢复已保存答案。结束时先看到免费结果，再点“模拟解锁完整计划”验证 `/api/pay` 的状态变化。`app/` 是 Next.js App Router 页面，`app/api/[[...path]]/route.ts` 是统一 API Route Handler。
 
-本地开发默认使用持久化 PGlite 数据目录及 `PGHOST=127.0.0.1`、`PGPORT=55432`。已有 PostgreSQL 时可先设置 `$env:DATABASE_URL='postgresql://USER:PASSWORD@HOST:5432/DB?schema=public'`，再运行 `npm run db:migrate` 和 `npm run start`。可用 `PORT`、`HOST`、`PGHOST`、`PGPORT`、`DATABASE_URL` 环境变量配置服务。HTTP 服务默认只绑定 `127.0.0.1`；部署到公网前需配置 HTTPS、生产环境 cookie 和数据库凭据，不能直接对外暴露 PGlite 开发 socket。
+本地开发默认使用持久化 PGlite。使用托管 PostgreSQL 时设置 `DATABASE_URL`（运行时 pooled URL）和 `DIRECT_URL`（Prisma migration 使用的 direct URL），再运行 `npm run db:migrate` 和 `npm run start`。Vercel 项目建议使用 `vercel-build`：它会生成 Prisma Client、执行迁移并构建 Next.js。不要在 Vercel 配置 `PGHOST`、`PGPORT` 或暴露 PGlite 开发 socket。
 
 ## 功能与接口
 
@@ -63,7 +63,18 @@ curl -sS -c "$JAR" -b "$JAR" -X POST -H 'Content-Type: application/json' -d '{}'
 curl -sS -b "$JAR" "$BASE/api/sessions/current/result"
 ```
 
-每次新建的 session ID 都不同；这一版没有共享线上数据库或固定的已支付测试 session。用上面的脚本生成本地 session，可以直接比较支付前后的返回。
+每次新建的 session ID 都不同；部署后把 `BASE` 替换为 Vercel 域名即可重放。不要把包含 session cookie 的文件提交到 Git。
+
+### Vercel 环境变量
+
+在 Vercel 的 Production 和 Preview 环境中配置：
+
+```text
+DATABASE_URL=postgres://...pooled.../postgres?sslmode=require
+DIRECT_URL=postgres://...direct.../postgres?sslmode=require
+```
+
+`DATABASE_URL` 用于应用运行时连接，`DIRECT_URL` 给 `prisma migrate deploy` 使用。不要把真实密码写入仓库或 README。Prisma Postgres 支持通过 Prisma Console 创建空数据库；如果要把已有 PostgreSQL 快照导入 Prisma Postgres，应按 `pg_dump` → `pg_restore` → 行数核对 → 切换连接串的流程操作。当前本地 PGlite 数据只有演示记录，Vercel 不会读取本地 `data/pglite` 目录。
 
 ## 算法假设
 
@@ -100,7 +111,7 @@ npm test
 
 ## 第一版范围与尚未完成项
 
-当前运行时已从 SQLite 改为 Prisma Client + PostgreSQL provider；本地/自动化测试使用持久化或临时 PGlite 数据库。Prisma schema 经 CLI 校验，Client 已生成，初始 migration SQL 由 Prisma diff 生成并增加一项自定义版本约束；`prisma migrate deploy` 已在临时 PGlite 和 GitHub Actions 的 PostgreSQL 16 服务上执行，19 项测试和静态类型检查通过。旧 `data/assessment.sqlite` 中关键表均为 0 行，因此本轮没有非空数据需要搬迁；如果以后迁移真实 SQLite 数据，需要另做经过备份和核对的导入脚本。GitHub 仓库已在当前账户建立并设为 private；本地仍未配置正式托管 PostgreSQL，因此公网应用部署和固定的线上已支付 session 还未完成。
+当前运行时已从 SQLite 改为 Prisma Client + PostgreSQL provider，并完成 Next.js App Router 迁移；本地/自动化测试使用持久化或临时 PGlite 数据库。Prisma schema 经 CLI 校验，Client 已生成，初始 migration SQL 由 Prisma diff 生成并增加一项自定义版本约束；`prisma migrate deploy` 已在临时 PGlite 和 GitHub Actions 的 PostgreSQL 16 服务上执行，19 项测试、Next.js build 和静态类型检查通过。旧 `data/assessment.sqlite` 中关键表均为 0 行，因此本轮没有非空数据需要搬迁；如果以后迁移真实 SQLite 数据，需要另做经过备份和核对的导入脚本。GitHub 仓库已在当前账户建立并设为 private；本地尚未连接正式 Prisma Postgres 数据库，也未完成 Vercel 部署。
 
 ## 本轮补充实施记录
 

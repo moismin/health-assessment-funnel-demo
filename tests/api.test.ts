@@ -2,13 +2,13 @@ import test, { afterEach, beforeEach } from "node:test";
 import { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createApp } from "../src/app.ts";
+import { createApiTestHarness } from "./http-harness.ts";
 import { getFreeTcpPort } from "../src/database.ts";
 import { PGlite } from "@electric-sql/pglite";
 import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
 import { PrismaClient } from "@prisma/client";
 
-let app: ReturnType<typeof createApp>;
+let app: ReturnType<typeof createApiTestHarness>;
 let localDatabase: PGlite | undefined;
 let pgServer: PGLiteSocketServer | undefined;
 let testPrisma: PrismaClient | undefined;
@@ -30,7 +30,7 @@ before(async () => {
     await pgServer.start();
     databaseUrl = `postgresql://postgres:postgres@127.0.0.1:${pgPort}/postgres?schema=public`;
   }
-  app = createApp({ databaseUrl });
+  app = createApiTestHarness({ databaseUrl });
   await new Promise<void>((resolve, reject) => {
     app.server.once("error", reject);
     app.server.listen(0, "127.0.0.1", resolve);
@@ -252,10 +252,11 @@ test("keeps protected fields out of the free response and reveals them after ide
   assert.ok(full.data.inputs.body);
 });
 
-test("serves the runnable funnel entry point", async () => {
-  const response = await fetch(`${baseUrl}/`);
-  assert.equal(response.status, 200);
-  assert.match(await response.text(), /健康测评/);
+test("serves the health endpoint", async () => {
+  const result = await request("/api/health");
+  assert.equal(result.response.status, 200);
+  assert.equal(result.data.ok, true);
+  assert.equal(result.data.service, "health-assessment-demo");
 });
 
 test("applies the PostgreSQL migration with expected tables, keys and checks", async () => {

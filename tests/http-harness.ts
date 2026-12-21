@@ -1,16 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { mkdirSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { AppError } from "./domain.ts";
-import { Store } from "./store.ts";
-
-const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const staticFiles: Record<string, { file: string; type: string }> = {
-  "/": { file: "index.html", type: "text/html; charset=utf-8" },
-  "/app.js": { file: "app.js", type: "text/javascript; charset=utf-8" },
-  "/style.css": { file: "style.css", type: "text/css; charset=utf-8" },
-};
+import { AppError } from "../src/domain.ts";
+import { Store } from "../src/store.ts";
 
 function cookies(req: IncomingMessage): Record<string, string> {
   const header = req.headers.cookie ?? "";
@@ -79,27 +69,10 @@ function sendError(res: ServerResponse, error: unknown): void {
   sendJson(res, 500, { error: { code: "INTERNAL_ERROR", message: "服务器暂时无法处理请求" } });
 }
 
-function sendStatic(pathname: string, res: ServerResponse): boolean {
-  const asset = staticFiles[pathname];
-  if (!asset) return false;
-  const content = readFileSync(join(root, "public", asset.file));
-  res.writeHead(200, {
-    "Content-Type": asset.type,
-    "Content-Length": content.byteLength,
-    "Cache-Control": pathname === "/" ? "no-cache" : "public, max-age=300",
-    "X-Content-Type-Options": "nosniff",
-    "Referrer-Policy": "same-origin",
-    "X-Frame-Options": "DENY",
-  });
-  res.end(content);
-  return true;
-}
-
 async function handle(req: IncomingMessage, res: ServerResponse, store: Store, production: boolean): Promise<void> {
   try {
     const url = new URL(req.url ?? "/", "http://localhost");
     const { pathname } = url;
-    if (req.method === "GET" && sendStatic(pathname, res)) return;
     if (req.method === "GET" && pathname === "/api/health") {
       sendJson(res, 200, { ok: true, service: "health-assessment-demo" });
       return;
@@ -188,7 +161,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, store: Store, p
   }
 }
 
-export function createApp(options: { databaseUrl?: string; production?: boolean } = {}): { server: Server; close: () => Promise<void> } {
+export function createApiTestHarness(options: { databaseUrl?: string; production?: boolean } = {}): { server: Server; close: () => Promise<void> } {
   const store = new Store(options.databaseUrl ?? process.env.DATABASE_URL);
   const server = createServer((req, res) => { void handle(req, res, store, options.production ?? process.env.NODE_ENV === "production"); });
   return { server, close: () => store.close() };

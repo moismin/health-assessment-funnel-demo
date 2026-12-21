@@ -1,4 +1,10 @@
 node_modules/
+.next/
+out/
+build/
+tsconfig.tsbuildinfo
+.vercel/
+AGENTS.md
 data/*.sqlite
 data/*.sqlite-shm
 data/*.sqlite-wal

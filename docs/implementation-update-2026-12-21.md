@@ -10,6 +10,23 @@
 | 算法复核 | 公式和参数写明，输入/目标边界及浮点误差处理已补测试 |
 | Schema 图 | 新增字段级 Mermaid 图，并对照 Prisma schema 和执行过的 migration SQL |
 
+## Next.js App Router 与 Prisma Postgres 部署适配（本轮新增）
+
+- 新增 `app/page.tsx`、`app/layout.tsx` 和 `app/globals.css`，前端从静态 HTML/`public/app.js` 迁移到 Next.js App Router + React client component；测评状态仍由 HttpOnly cookie 关联的 session 恢复。
+- 新增 `app/api/[[...path]]/route.ts` 和 `src/api-handler.ts`。原有 API 路径保持不变，Route Handler 使用 Web `Request`/`Response` API，运行时显式为 Node.js。
+- `package.json` 增加 `next`、`react`、`react-dom`、`build` 和 `vercel-build`；`npm run build` 成功输出 `/` 静态页面及动态 `/api/[[...path]]` Route Handler。
+- Next.js Route Handler 中只从 `DATABASE_URL` 初始化 Prisma Store；没有配置数据库时返回 503，而不是在 Vercel 上启动本地 PGlite。PGlite 只由本地 `npm run dev` 辅助脚本启动。
+- Prisma schema 增加 `directUrl = env("DIRECT_URL")`：Vercel 的 `DATABASE_URL` 应使用 pooled runtime URL，`DIRECT_URL` 用于 migration。真实 Prisma Postgres 数据库的连接串仍需用户在 Prisma Console 创建后填入 Vercel。
+
+### Prisma Postgres 能否托管本地数据库
+
+可以，但不是把 `data/pglite` 文件夹直接上传。PGlite 是本地 PostgreSQL-compatible 数据目录，不是可直接挂载到 Prisma Postgres 的云数据库文件。正确方式是：
+
+1. 在 Prisma Console 创建一个空 Prisma Postgres 数据库，取得 direct 和 pooled connection strings。
+2. 如果源是标准 PostgreSQL，使用 PostgreSQL 17 `pg_dump`/`pg_restore` 导入，并对源/目标表数量和行数做核对；生产切换要先停止写入。Prisma 官方导入流程要求目标为空，并强调这是快照迁移。
+3. 本项目当前的 PGlite 演示数据没有非空生产价值；更简单、安全的方案是在空 Prisma Postgres 上运行 `npm run db:migrate`，再让应用从零创建 session。若必须迁移 PGlite 数据，需先用兼容 PostgreSQL 客户端导出成标准 PostgreSQL dump，再按上述流程验证，不能直接把 PGlite 目录提交到 Git 或 Vercel。
+4. 在 Vercel 设置 `DATABASE_URL`（pooled）和 `DIRECT_URL`（direct），使用 `vercel-build` 执行 Prisma migration 和 Next build。
+
 ## 1. SQLite → Prisma / PostgreSQL
 
 ### 实施顺序
