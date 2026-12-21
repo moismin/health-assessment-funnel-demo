@@ -1,5 +1,7 @@
 # 衡好健康测评原型
 
+[![Test](https://github.com/moismin/health-assessment-funnel-demo/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/moismin/health-assessment-funnel-demo/actions/workflows/test.yml) · [GitHub 仓库](https://github.com/moismin/health-assessment-funnel-demo)（private）
+
 一个可本机运行的健康测评 funnel 原型，覆盖分步保存、进度恢复、服务端评估、免费/会员结果差异和模拟支付。界面使用原生 HTML/CSS/JavaScript，服务端使用 Node.js + TypeScript + Prisma。无 `DATABASE_URL` 时，开发服务器用项目内持久化 PGlite 提供 PostgreSQL wire protocol；配置 `DATABASE_URL` 后，Prisma 可连接标准 PostgreSQL。
 
 ## 本机运行
@@ -79,7 +81,7 @@ curl -sS -b "$JAR" "$BASE/api/sessions/current/result"
 npm test
 ```
 
-当前有 19 个单元及 HTTP/Prisma 集成测试，涵盖 BMI 和摄入公式、预测日期、输入边界、精度、目标合理性、热量上下限、逐步保存与恢复、乱序提交、版本冲突、session cookie 隔离、异常请求、缺步骤时拒绝完成、支付前后权限响应、重复支付以及 PostgreSQL DDL 表/索引/约束。API 集成测试通过 Prisma Client 连接本地 PGlite PostgreSQL-wire server 并应用 migration SQL；这证明 Prisma CRUD 与该 PostgreSQL 兼容运行时可工作，但仍不是托管 PostgreSQL 的线上验证。另有 `npm run typecheck` 静态类型检查。我也在浏览器里人工走完本项目流程并验证刷新恢复，结果见补充实施记录；这不是 Playwright 自动化覆盖。GitHub Actions workflow 配置在 Node 24 上运行生成客户端、类型检查和测试；尚未推送到 GitHub，因此没有远程执行记录。
+当前有 19 个单元及 HTTP/Prisma 集成测试，涵盖 BMI 和摄入公式、预测日期、输入边界、精度、目标合理性、热量上下限、逐步保存与恢复、乱序提交、版本冲突、session cookie 隔离、异常请求、缺步骤时拒绝完成、支付前后权限响应、重复支付以及 PostgreSQL DDL 表/索引/约束。API 集成测试通过 Prisma Client 连接本地 PGlite PostgreSQL-wire server；GitHub Actions 则启动 PostgreSQL 16 服务、执行 `prisma migrate deploy` 后再跑 HTTP/Prisma 集成测试。另有 `npm run typecheck` 静态类型检查。我也在浏览器里人工走完本项目流程并验证刷新恢复，结果见补充实施记录；这不是 Playwright 自动化覆盖。远程 CI 已运行成功，最新状态以本页徽章及 [Actions 记录](https://github.com/moismin/health-assessment-funnel-demo/actions/workflows/test.yml)为准。
 
 ## BetterMe 走查
 
@@ -98,7 +100,7 @@ npm test
 
 ## 第一版范围与尚未完成项
 
-当前运行时已从 SQLite 改为 Prisma Client + PostgreSQL provider；本地/自动化测试使用持久化或临时 PGlite 数据库。Prisma schema 经 CLI 校验，Client 已生成，初始 migration SQL 由 Prisma diff 生成并增加一项自定义版本约束；`prisma migrate deploy` 已对全新临时 PGlite 数据库成功执行，19 项测试和静态类型检查通过。旧 `data/assessment.sqlite` 中关键表均为 0 行，因此本轮没有非空数据需要搬迁；如果以后迁移真实 SQLite 数据，需要另做经过备份和核对的导入脚本。尚未连接真实托管 PostgreSQL；正式投递前仍应配置托管数据库并验证连接、迁移和备份策略。本项目没有公网部署、GitHub 仓库或固定已支付 session，本轮没有生成或虚构这些交付物。
+当前运行时已从 SQLite 改为 Prisma Client + PostgreSQL provider；本地/自动化测试使用持久化或临时 PGlite 数据库。Prisma schema 经 CLI 校验，Client 已生成，初始 migration SQL 由 Prisma diff 生成并增加一项自定义版本约束；`prisma migrate deploy` 已在临时 PGlite 和 GitHub Actions 的 PostgreSQL 16 服务上执行，19 项测试和静态类型检查通过。旧 `data/assessment.sqlite` 中关键表均为 0 行，因此本轮没有非空数据需要搬迁；如果以后迁移真实 SQLite 数据，需要另做经过备份和核对的导入脚本。GitHub 仓库已在当前账户建立并设为 private；本地仍未配置正式托管 PostgreSQL，因此公网应用部署和固定的线上已支付 session 还未完成。
 
 ## 本轮补充实施记录
 
