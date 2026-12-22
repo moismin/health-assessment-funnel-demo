@@ -14,6 +14,12 @@
     "vercel-build": "prisma generate && prisma migrate deploy && next build",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate deploy",
+    "db:import-local": "node --experimental-strip-types scripts/migrate-local-pglite.ts",
+    "db:verify-local-import": "node --experimental-strip-types scripts/migrate-local-pglite.ts --verify-only",
+    "db:import-local:cloud": "node --env-file=.env.migration.local --experimental-strip-types scripts/migrate-local-pglite.ts",
+    "db:verify-local-import:cloud": "node --env-file=.env.migration.local --experimental-strip-types scripts/migrate-local-pglite.ts --verify-only",
+    "db:check-cloud": "node --env-file=.env.migration.local --experimental-strip-types scripts/check-prisma-target.ts",
+    "db:migrate:cloud": "node --env-file=.env.migration.local --experimental-strip-types scripts/migrate-cloud-schema.ts",
     "test": "node --experimental-strip-types tests/run.ts",
     "typecheck": "tsc --noEmit"
   },
@@ -26,9 +32,12 @@
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.3",
     "@electric-sql/pglite-socket": "^0.3.4",
+    "@prisma/adapter-pg": "^6.19.3",
     "@types/node": "^24.19.5",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
+    "pg": "^8.23.1",
     "prisma": "^6.19.3",
     "typescript": "^5.9.3"
   }

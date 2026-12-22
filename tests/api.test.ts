@@ -1,5 +1,4 @@
-import test, { afterEach, beforeEach } from "node:test";
-import { after, before } from "node:test";
+import test, { after, before, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createApiTestHarness } from "./http-harness.ts";
@@ -17,8 +16,16 @@ let cookie = "";
 let pgPort = 0;
 
 before(async () => {
-  let databaseUrl = process.env.DATABASE_URL;
+  // Never reuse the application / migration URL, even when a local .env exists.
+  let databaseUrl = process.env.TEST_DATABASE_URL;
   if (databaseUrl) {
+    const url = new URL(databaseUrl);
+    if (!["localhost", "127.0.0.1"].includes(url.hostname) ||
+        url.pathname !== "/health_assessment_test" ||
+        [...url.searchParams.keys()].some((key) => key !== "schema") ||
+        (url.searchParams.get("schema") ?? "public") !== "public") {
+      throw new Error("TEST_DATABASE_URL 必须指向本机专用的 health_assessment_test 测试库。");
+    }
     testPrisma = new PrismaClient({ datasourceUrl: databaseUrl });
     await testPrisma.$connect();
   } else {
@@ -40,8 +47,8 @@ before(async () => {
   baseUrl = `http://127.0.0.1:${address.port}`;
 });
 
-beforeEach(async () => {
-  await executeSql('TRUNCATE TABLE "users" CASCADE');
+beforeEach(() => {
+  // Each test creates a fresh session in a disposable database.
   cookie = "";
 });
 

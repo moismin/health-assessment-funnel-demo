@@ -76,6 +76,17 @@ DIRECT_URL=postgres://...direct.../postgres?sslmode=require
 
 `DATABASE_URL` 用于应用运行时连接，`DIRECT_URL` 给 `prisma migrate deploy` 使用。不要把真实密码写入仓库或 README。Prisma Postgres 支持通过 Prisma Console 创建空数据库；如果要把已有 PostgreSQL 快照导入 Prisma Postgres，应按 `pg_dump` → `pg_restore` → 行数核对 → 切换连接串的流程操作。当前本地 PGlite 数据只有演示记录，Vercel 不会读取本地 `data/pglite` 目录。
 
+当前本机已把 `data/pglite/` 的测试数据导入截图所示 Prisma Postgres Development 数据库：6 张表共 24 条记录，已核对表行数、ID、内容、migration checksum 与 session token hash。部署和完整说明见 [`docs/prisma-postgres-migration.md`](docs/prisma-postgres-migration.md)。迁移 URL 保存在 Git 忽略的 `.env.migration.local`；`data/migration-private/` 保存本机压缩源库备份和恢复 token 文件，均不得提交或分享。
+
+可重复执行以下只读检查：
+
+```powershell
+npm run db:check-cloud
+npm run db:verify-local-import:cloud
+```
+
+不要再运行首次用的 `npm run db:migrate:cloud` 或 `npm run db:import-local:cloud`；当前云库已有表和数据，重新执行会被空库保护检查拒绝。
+
 ## 算法假设
 
 - 仅接收成人测评：年龄 18–100 岁（整数）、身高 120–230 cm、体重和目标体重 30–300 kg；身高和体重最多保留 1 位小数。服务端拒绝非有限数字、额外字段和无效枚举。
@@ -111,8 +122,8 @@ npm test
 
 ## 第一版范围与尚未完成项
 
-当前运行时已从 SQLite 改为 Prisma Client + PostgreSQL provider，并完成 Next.js App Router 迁移；本地/自动化测试使用持久化或临时 PGlite 数据库。Prisma schema 经 CLI 校验，Client 已生成，初始 migration SQL 由 Prisma diff 生成并增加一项自定义版本约束；`prisma migrate deploy` 已在临时 PGlite 和 GitHub Actions 的 PostgreSQL 16 服务上执行，19 项测试、Next.js build 和静态类型检查通过。旧 `data/assessment.sqlite` 中关键表均为 0 行，因此本轮没有非空数据需要搬迁；如果以后迁移真实 SQLite 数据，需要另做经过备份和核对的导入脚本。GitHub 仓库已在当前账户建立并设为 private；本地尚未连接正式 Prisma Postgres 数据库，也未完成 Vercel 部署。
+当前运行时已从 SQLite 改为 Prisma Client + PostgreSQL provider，并完成 Next.js App Router 迁移；本地/自动化测试使用持久化或临时 PGlite 数据库。本机 PGlite 的数据也已实际导入截图所示 Prisma Postgres Development 数据库。完整 row counts、字段/ID 和 token-hash 核验已通过，细节见 [`docs/prisma-postgres-migration.md`](docs/prisma-postgres-migration.md)。仓库仍为 private；Vercel 环境变量和线上部署需在 Vercel 项目中配置，尚未完成。
 
 ## 本轮补充实施记录
 
-本次对 SQLite→Prisma/PostgreSQL、竞品走查、算法、测试和 schema 图的修改/验证过程记录于 [`docs/implementation-update-2026-12-21.md`](docs/implementation-update-2026-12-21.md)。其中明确区分已经落地的本地 PostgreSQL-wire/PGlite 验证与尚未完成的真实托管 PostgreSQL及 BetterMe 后续页面走查。
+本次对 SQLite→Prisma/PostgreSQL、竞品走查、算法、测试和 schema 图的修改/验证过程记录于 [`docs/implementation-update-2026-12-21.md`](docs/implementation-update-2026-12-21.md)。云端数据导入和部署连接变量记录于 [`docs/prisma-postgres-migration.md`](docs/prisma-postgres-migration.md)；BetterMe 后续页面走查范围亦在对应说明中注明。

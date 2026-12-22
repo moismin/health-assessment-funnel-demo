@@ -4,11 +4,22 @@
 
 | 项目 | 结果 |
 | --- | --- |
-| Prisma + PostgreSQL 数据层 | 本地已切换到 Prisma Client + PostgreSQL provider，migration SQL 在 PGlite 上成功执行；真实托管 PostgreSQL 尚未验证 |
+| Prisma + PostgreSQL 数据层 | 本地切换到 Prisma Client；截图中的 Prisma Postgres Development 数据库已应用 schema migration，现存 PGlite 数据已导入并通过内容核验 |
 | BetterMe 走查 | 记录了首屏年龄选项和政策链接；后续流程因浏览器安全检查拒绝触发条款同意页面动作而未完成 |
 | 测试与边界 | 增至 19 项；PGlite + Prisma HTTP 集成测试和 `tsc --noEmit` 通过 |
 | 算法复核 | 公式和参数写明，输入/目标边界及浮点误差处理已补测试 |
 | Schema 图 | 新增字段级 Mermaid 图，并对照 Prisma schema 和执行过的 migration SQL |
+
+## 2026-12-22 Prisma Postgres 云端迁移完成
+
+- 用户在忽略提交的 `.env.migration.local` 配置了截图所示 Development 数据库的 direct 和 pooled URL。只读预检确认目标是 PostgreSQL 17.2、database `postgres`，初始为空，没有业务表。
+- 通过 `npm run db:migrate:cloud` 将项目初始 migration 应用到目标库，确认创建六张应用表，并记录同名 migration 的 SHA-256 checksum 与完成状态。后续只读检查已确认 migration history 的 checksum 与仓库 migration SQL 一致。
+- `npm run db:import-local:cloud` 在单个 PostgreSQL transaction 中导入所有本地数据。执行前在 `data/migration-private/` 留存了压缩源库备份；目标空库 guard 已启用，避免覆盖已有云数据。
+- 本地 PGlite 与云库核验结果一致：3 users、3 assessment sessions、3 tokens、9 answers、3 results、3 subscriptions。除行数外还比较了所有 user/session/answer/result/subscription 字段内容和主要 IDs。session token 为安全起见重新签发；核对了 recovery 文件 token 与云库 SHA-256 hash 对应。
+- `npm run db:verify-local-import:cloud` 可重复进行只读行数、主键、内容和 token hash 对照；`npm run db:check-cloud` 可检查连接、schema 与 migration checksum。两个复核命令均已成功。
+- 本机代理使用 fake-IP 做 TLS 出站路由，Prisma 原生查询引擎在开发机无法正确通过该路由访问 Prisma Postgres。云端一次性管理/导入脚本因此使用 `@prisma/adapter-pg`/`pg` direct TCP driver；部署应用仍使用项目现有 Prisma Client 数据层。GitHub Actions 的标准 PostgreSQL 服务继续运行 Prisma migration、19 项测试、类型检查和 Next build。
+
+安全文件当前位于 Git 忽略的 `data/migration-private/`：压缩源数据库备份、含 session recovery bearer tokens 的恢复映射、无凭据的迁移报告。recovery file 不提交、不发给别人；选择要复用的 session 时在本机按 session ID 找 token，并只在本地 terminal/browser test 中使用。
 
 ## Next.js App Router 与 Prisma Postgres 部署适配（本轮新增）
 
