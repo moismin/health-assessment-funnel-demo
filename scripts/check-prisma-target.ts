@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import nextEnv from "@next/env";
-import { PrismaClient } from "@prisma/client";
+import { Prisma, PrismaClient } from "@prisma/client";
 import { PrismaPg } from "@prisma/adapter-pg";
 
 nextEnv.loadEnvConfig(process.cwd());
@@ -33,16 +33,16 @@ try {
   for (const table of tables) console.log(`  ${table.table_name}`);
   const migrationTableExists = tables.some(({ table_name }) => table_name === "_prisma_migrations");
   if (migrationTableExists) {
-    const migrationName = "20261221120000_init";
-    const sql = readFileSync(join(process.cwd(), "prisma", "migrations", migrationName, "migration.sql"));
-    const expectedChecksum = createHash("sha256").update(sql).digest("hex");
-    const history = await prisma.$queryRaw<Array<{ checksum: string; finished_at: Date | null }>>`
+    const migrationNames = ["20261221120000_init", "20261222010000_funnel_checkout_foundation"];
+    const expected = migrationNames.map((migrationName) => ({ migrationName, checksum: createHash("sha256").update(readFileSync(join(process.cwd(), "prisma", "migrations", migrationName, "migration.sql"))).digest("hex") }));
+    const history = await prisma.$queryRaw<Array<{ migration_name: string; checksum: string; finished_at: Date | null }>>`
       SELECT checksum::text AS checksum, finished_at
+        , migration_name
       FROM "_prisma_migrations"
-      WHERE migration_name = ${migrationName}
+      WHERE migration_name IN (${migrationNames[0]}, ${migrationNames[1]})
     `;
-    const matching = history.length === 1 && history[0].checksum === expectedChecksum && history[0].finished_at !== null;
-    console.log(matching ? "✓ 初始 migration 名称、SHA-256 checksum 和完成状态均已核对。" : "✗ migration history 与本地 migration 文件不匹配，请勿再次导入。");
+    const matching = expected.every((item) => history.some((row) => row.migration_name === item.migrationName && row.checksum === item.checksum && row.finished_at !== null));
+    console.log(matching ? "✓ 初始和 funnel foundation migration 名称、checksum、完成状态均已核对。" : "✗ migration history 与本地 migration 文件不匹配，请勿再次导入。");
     if (!matching) throw new Error("Prisma migration history checksum verification failed");
   }
   const sessions = await prisma.assessmentSession.findMany({

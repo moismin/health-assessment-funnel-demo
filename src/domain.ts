@@ -1,10 +1,15 @@
 export type Gender = "female" | "male" | "other" | "prefer_not_to_say";
+export type AgeBand = "18_29" | "30_39" | "40_49" | "50_plus";
+export type BodyBuild = "slim" | "mid_sized" | "plus_sized" | "significantly_overweight";
 export type Goal = "lose_weight" | "maintain" | "gain_weight";
 export type Activity = "sedentary" | "light" | "moderate" | "high";
 
 export interface ProfileAnswer {
   gender: Gender;
+  ageBand: AgeBand;
   goal: Goal;
+  currentBuild: BodyBuild;
+  targetBuild: BodyBuild;
 }
 
 export interface BodyAnswer {
@@ -27,11 +32,15 @@ export interface AssessmentInput {
 export interface TrajectoryPoint {
   week: number;
   weightKg: number;
+  bmi: number;
   date: string;
 }
 
 export interface AssessmentResult {
   bmi: number;
+  bmiCategory: BmiCategory;
+  targetBmi: number;
+  targetBmiCategory: BmiCategory;
   recommendedCalories: number;
   targetDate: string | null;
   trajectory: TrajectoryPoint[];
@@ -39,7 +48,32 @@ export interface AssessmentResult {
   inputs: AssessmentInput;
 }
 
-export const ASSESSMENT_ALGORITHM_VERSION = "demo-1.1";
+export const ASSESSMENT_ALGORITHM_VERSION = "demo-1.2";
+
+export type BmiCategory = "underweight" | "normal" | "overweight";
+export const BMI_CATEGORY_THRESHOLDS: Record<Gender, { normalUpperExclusive: number }> = {
+  // Product assumption used only for UI branching; not clinical guidance.
+  female: { normalUpperExclusive: 25 },
+  male: { normalUpperExclusive: 26 },
+  other: { normalUpperExclusive: 25 },
+  prefer_not_to_say: { normalUpperExclusive: 25 },
+};
+
+export function classifyBmi(bmi: number, gender: Gender): BmiCategory {
+  if (!Number.isFinite(bmi) || bmi <= 0) {
+    throw new AppError(422, "VALIDATION_ERROR", "BMI must be a finite positive number", { field: "bmi" });
+  }
+  if (bmi < 18.5) return "underweight";
+  return bmi < BMI_CATEGORY_THRESHOLDS[gender].normalUpperExclusive ? "normal" : "overweight";
+}
+
+export function classifyBmiForProfile(bmi: number, gender: Gender, _ageBand: AgeBand): BmiCategory {
+  return classifyBmi(bmi, gender);
+}
+
+export function ageBandForAge(age: number): AgeBand {
+  return age < 30 ? "18_29" : age < 40 ? "30_39" : age < 50 ? "40_49" : "50_plus";
+}
 
 export class AppError extends Error {
   status: number;
@@ -57,7 +91,10 @@ export class AppError extends Error {
 
 const values = {
   gender: ["female", "male", "other", "prefer_not_to_say"],
+  ageBand: ["18_29", "30_39", "40_49", "50_plus"],
   goal: ["lose_weight", "maintain", "gain_weight"],
+  currentBuild: ["slim", "mid_sized", "plus_sized", "significantly_overweight"],
+  targetBuild: ["slim", "mid_sized", "plus_sized", "significantly_overweight"],
   frequency: ["sedentary", "light", "moderate", "high"],
 } as const;
 
@@ -104,10 +141,13 @@ function hasAtMostOneDecimal(value: number): boolean {
 export function validateStep(step: string, raw: unknown): ProfileAnswer | BodyAnswer | ActivityAnswer {
   const data = asObject(raw, "data");
   if (step === "profile") {
-    exactKeys(data, ["gender", "goal"], "profile");
+    exactKeys(data, ["gender", "ageBand", "goal", "currentBuild", "targetBuild"], "profile");
     return {
       gender: choice(data.gender, values.gender, "gender"),
+      ageBand: choice(data.ageBand, values.ageBand, "ageBand"),
       goal: choice(data.goal, values.goal, "goal"),
+      currentBuild: choice(data.currentBuild, values.currentBuild, "currentBuild"),
+      targetBuild: choice(data.targetBuild, values.targetBuild, "targetBuild"),
     };
   }
   if (step === "body") {
@@ -195,6 +235,7 @@ export function calculateAssessment(raw: unknown, now = new Date()): AssessmentR
   const input = validateAssessment(raw);
   const { body, profile } = input;
   const bmi = round1(body.weightKg / ((body.heightCm / 100) ** 2));
+  const targetBmi = round1(body.targetWeightKg / ((body.heightCm / 100) ** 2));
   const recommendedCalories = estimateDailyCalories(input);
 
   const targetDate = profile.goal === "maintain" ? null : (() => {
@@ -206,7 +247,7 @@ export function calculateAssessment(raw: unknown, now = new Date()): AssessmentR
 
   const trajectory: TrajectoryPoint[] = [];
   if (profile.goal === "maintain") {
-    trajectory.push({ week: 0, weightKg: round1(body.weightKg), date: now.toISOString().slice(0, 10) });
+    trajectory.push({ week: 0, weightKg: round1(body.weightKg), bmi, date: now.toISOString().slice(0, 10) });
   } else {
     const difference = body.targetWeightKg - body.weightKg;
     const weeklyRate = predictedWeeklyRate(body.weightKg);
@@ -215,12 +256,16 @@ export function calculateAssessment(raw: unknown, now = new Date()): AssessmentR
       const progress = Math.min(1, (weeklyRate * week) / Math.abs(difference));
       const weightKg = week === weeks ? body.targetWeightKg : body.weightKg + difference * progress;
       const date = new Date(now.getTime() + week * 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-      trajectory.push({ week, weightKg: round1(weightKg), date });
+      const bmiAtWeek = round1(weightKg / ((body.heightCm / 100) ** 2));
+      trajectory.push({ week, weightKg: round1(weightKg), bmi: bmiAtWeek, date });
     }
   }
 
   return {
     bmi,
+    bmiCategory: classifyBmiForProfile(bmi, profile.gender, profile.ageBand),
+    targetBmi,
+    targetBmiCategory: classifyBmiForProfile(targetBmi, profile.gender, profile.ageBand),
     recommendedCalories,
     targetDate,
     trajectory,

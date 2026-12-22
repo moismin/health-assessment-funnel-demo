@@ -20,6 +20,7 @@
     "db:verify-local-import:cloud": "node --env-file=.env.migration.local --experimental-strip-types scripts/migrate-local-pglite.ts --verify-only",
     "db:check-cloud": "node --env-file=.env.migration.local --experimental-strip-types scripts/check-prisma-target.ts",
     "db:migrate:cloud": "node --env-file=.env.migration.local --experimental-strip-types scripts/migrate-cloud-schema.ts",
+    "db:migrate:cloud:funnel": "node --env-file=.env.migration.local --experimental-strip-types scripts/apply-cloud-migration.ts",
     "test": "node --experimental-strip-types tests/run.ts",
     "typecheck": "tsc --noEmit"
   },

@@ -7,7 +7,7 @@
 截至 2026-12-22，本次已完成：
 
 1. 连接云数据库前做只读预检，确认 `public` 中尚无本项目业务表。
-2. 在云库应用 `prisma/migrations/20261221120000_init/migration.sql`，创建六张业务表及 Prisma migration history。再次读取 `_prisma_migrations`，确认 migration 名称、SHA-256 checksum 和完成状态匹配。
+2. 在云库应用初始 migration 和 `20261222010000_funnel_checkout_foundation` 扩展 migration，创建六张核心表和七张漏斗扩展表及 Prisma migration history。再次读取 `_prisma_migrations`，确认两次 migration 的名称、SHA-256 checksum 和完成状态匹配。
 3. 在一个事务中从本机持久化 PGlite 导入用户、session、session token、答案、结果和订阅；session token 重新签发，数据库只保存新 token 的 SHA-256 哈希。
 4. 行数、主键、所有 session 字段、JSON 答案/结果、BMI/目标日期/曲线、订阅字段以及恢复 token hash 均逐项核验。
 5. 再运行只读核验命令，确认本地和云库内容一致，migration history 未漂移。
@@ -34,7 +34,7 @@ DIRECT_URL="<direct PostgreSQL URL with pooling off>"
 DATABASE_URL="<pooled PostgreSQL URL for app runtime>"
 ```
 
-`DIRECT_URL` 和 `DATABASE_URL` 要来自同一个 Prisma 数据库；不能把 `DATABASE_URL` 的池化地址填到 `DIRECT_URL`。**当前数据库已迁移并有数据，所以不要再次运行首次迁移/导入命令。**安全的只读复核命令：
+`DIRECT_URL` 和 `DATABASE_URL` 要来自同一个 Prisma 数据库；不能把 `DATABASE_URL` 的池化地址填到 `DIRECT_URL`。**当前数据库已迁移并有数据，所以不要再次运行首次迁移/导入命令。扩展表和演示方案已存在，后续只做只读核验。**安全的只读复核命令：
 
 ```powershell
 npm run db:check-cloud
@@ -50,7 +50,7 @@ npm run db:migrate:cloud
 npm run db:import-local:cloud
 ```
 
-迁移脚本有空目标检查，非空目标会停止；不要绕开该检查、清表或重导入。如果之后要更改 Prisma Schema，要新增 migration，不要改已应用的 initial migration。
+迁移脚本有空目标检查，非空目标会停止；不要绕开该检查、清表或重导入。如果之后要更改 Prisma Schema，要新增 migration，不要改已应用的 initial migration。当前工作区已加入并执行 `20261222010000_funnel_checkout_foundation`：它补入当前/目标 BMI、分类和曲线 BMI 点，预留 health consent/contact，并创建 plan、offer、order、payment event、entitlement 模型；云库目前有 14 张 public 表，旧结果已经 backfill 且通过核验。
 
 ## 在线上复用旧 session
 

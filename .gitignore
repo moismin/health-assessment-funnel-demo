@@ -14,6 +14,10 @@ data/migration-private/
 .npm-cache/
 coverage/
 【睿迄科技】全栈开发2天挑战.docx
+参考网页/
+~$*.docx
+prisma/.codex-*.sql
+prisma/.verify-*.sql
 .env
 .env.*
 !.env.example

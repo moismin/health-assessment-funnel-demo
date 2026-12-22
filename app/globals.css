@@ -168,6 +168,36 @@ h1 { margin: 0; color: #253a31; font-size: clamp(28px, 5vw, 37px); font-weight: 
 .dialog-close { position: absolute; top: 15px; right: 17px; width: 30px; height: 30px; border: 0; border-radius: 50%; color: #748078; background: #f0f3ee; font-size: 21px; line-height: 1; cursor: pointer; }
 .pay-includes { display: grid; gap: 9px; margin: 18px 0 20px; color: #587461; font-size: 12px; }
 .pay-sheet form .button { width: 100%; }
+.full-width { width: 100%; }
+.consent-check { display: flex; align-items: flex-start; gap: 9px; margin: 10px 0 20px; color: #718078; font-size: 11px; line-height: 1.55; }
+.consent-check input { margin-top: 3px; accent-color: #558e6a; }
+.offer-list { display: grid; gap: 10px; margin: 15px 0; }
+.offer-option { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 11px; padding: 14px; border: 1px solid #e2e9e1; border-radius: 12px; background: #fbfcf9; }
+.offer-option p { margin: 6px 0 0; }
+.offer-option > strong { color: #345a43; white-space: nowrap; }
+.offer-option .button { min-height: 38px; padding: 0 12px; }
+.mock-pay-placeholder { margin: 16px 0; padding: 17px; border: 1px dashed #cad7ca; border-radius: 12px; color: #597263; background: #f8fbf7; text-align: center; }
+.mock-pay-placeholder p { margin: 7px 0 0; color: #879189; font-size: 11px; line-height: 1.55; }
+.entitlement-card { margin-top: 14px; padding: 16px; border: 1px solid #dce9dd; border-radius: 12px; background: #f5f9f4; }
+.entitlement-card strong { color: #385d47; font-size: 13px; }
+.entitlement-card p { margin: 8px 0 0; color: #687b6c; font-size: 11px; line-height: 1.55; }
+.entitlement-card small { display: block; margin-top: 10px; color: #949d94; font-size: 10px; }
+.chart-legend { display: flex; justify-content: space-between; gap: 8px; margin-top: 11px; color: #849080; font-size: 10px; }
+.legend-swatch { display: inline-block; width: 9px; height: 9px; margin-right: 5px; border-radius: 2px; background: #85ae8d; }
+.bmi-swatch { background: #d08152; }
+.profile-character-card { display: flex; align-items: center; gap: 13px; margin: -2px 0 18px; padding: 11px 13px; border: 1px solid #e9eee8; border-radius: 12px; background: #fafcf9; }
+.profile-character-art { display: grid; width: 72px; height: 72px; flex: 0 0 72px; place-items: center; overflow: hidden; border-radius: 12px; background: #eef4ed; }
+.profile-character-card strong { color: #526b59; font-size: 11px; }
+.profile-character-card p { margin: 4px 0 0; color: #8b968d; font-size: 10px; line-height: 1.45; }
+.preview-curve-card { margin-top: 13px; padding: 16px; border: 1px solid #e3ebe2; border-radius: 12px; background: #f9fbf8; }
+.preview-curve-card > strong { color: #4e6e57; font-size: 13px; }
+.preview-curve-plot { height: 88px; margin-top: 10px; }
+.preview-curve-plot svg { width: 100%; height: 100%; overflow: visible; }
+.preview-curve-labels { display: flex; justify-content: space-between; color: #66796b; font-size: 10px; }
+.trajectory-plot { position: relative; display: flex; height: 80px; align-items: flex-end; margin-top: 12px; padding: 0 4px; }
+.trajectory-plot .trajectory-bar { position: absolute; bottom: 1px; width: 5px; margin-left: -2px; border-radius: 3px 3px 1px 1px; background: #85ae8d; opacity: .7; }
+.bmi-curve { position: absolute; z-index: 2; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.mock-pay-placeholder { min-height: 88px; display: grid; align-content: center; }
 
 @media (max-width: 560px) {
   .topbar { height: 62px; padding: 0 19px; }
@@ -179,4 +209,6 @@ h1 { margin: 0; color: #253a31; font-size: clamp(28px, 5vw, 37px); font-weight: 
   .form-grid { gap: 0 10px; }
   .input, .select { padding: 0 10px; }
   .button { padding: 0 14px; }
+  .offer-option { grid-template-columns: 1fr auto; }
+  .offer-option .button { grid-column: 1 / -1; width: 100%; }
 }

@@ -8,8 +8,8 @@
 
 ### 顺序
 
-1. **走读测评 funnel，列清步骤与数据边界**：记录性别、目标、身体数据、活动频率分别何时出现；标出匿名用户标识、哪些信息需要跨刷新保存，以及免费和付费结果的差别。
-2. **先定 API 合约和数据关系**：确定 session cookie、三类步骤 payload、错误格式、版本号规则，再建立 User、AssessmentSession、Answer、Result、Subscription 的关系；明确答案按步骤 upsert、结果按 session 唯一。
+1. **走读测评 funnel，列清步骤与数据边界**：记录竞品的年龄入口、分组问卷、BMI/计划曲线、邮箱、offer 和付款边界；标出匿名用户标识、哪些信息需要跨刷新保存，以及免费和付费结果的差别。BetterMe 的本地 bundle 还显示 questionnaire、health consent、email、tax/checkout、order/status 是分开的后端阶段。
+2. **先定 API 合约和数据关系**：确定 session cookie、三类步骤 payload、错误格式、版本号规则，再建立 User、AssessmentSession、Answer、Result、Subscription 的关系；明确答案按步骤 upsert、结果按 session 唯一。为贴近竞品数据流，再补充 health consent、contact、offer snapshot、order/payment event 和 entitlement 的最小模型；配置驱动 questionnaire definition/CMS 仍留给后续。
 3. **实现 session 和分步持久化**：创建不可预测的匿名 token，只在数据库保存哈希；实现读取进度、增量保存、字段校验和乐观版本检查。先测恢复、乱序、重复写入和并发冲突。
 4. **搭出最小可走的前端流程**：三步表单调用后端保存接口；刷新时先恢复 session 和当前进度，不把页面状态当作持久化来源。
 5. **收尾前做一轮 API 冒烟测试**：用浏览器或 curl 确认新 session、保存答案、重读答案和非法请求响应一致。
@@ -40,4 +40,4 @@
 
 ## 本原型当前状态
 
-已完成可运行的本地 funnel、分步保存和进度恢复、服务端评估、preview/full 结果隔离、模拟支付、19 项自动化测试、Prisma schema、PostgreSQL 初始 migration、字段级 Schema 图和 GitHub Actions 配置。本地开发和 Prisma 集成测试使用 PGlite PostgreSQL-wire server；标准 PostgreSQL 连接由 `DATABASE_URL` 提供。托管 PostgreSQL 和线上部署仍未配置，公网 URL 和稳定已支付 session 尚未生成。迁移背景、验证结果及 BetterMe 走查范围见 [`docs/implementation-update-2026-12-21.md`](implementation-update-2026-12-21.md)。
+已完成可运行的本地 funnel、分步保存和进度恢复、当前/目标 BMI、年龄区间/体型画像、preview/full 结果隔离、可选 health consent、邮箱/地区时区、offer snapshot、CNY 模拟订单、支付宝/微信模拟支付、payment event 和概念 entitlement、21 项自动化测试、Prisma schema、两次 PostgreSQL migration、字段级 Schema 图和 GitHub Actions 配置。本地开发和 Prisma 集成测试使用 PGlite PostgreSQL-wire server；标准 PostgreSQL 连接由 `DATABASE_URL` 提供。Prisma Postgres Development 数据库已完成扩展 migration 并通过核验。Vercel 公网部署已完成；真实支付、真实邮件通知和真实支付宝/微信 SDK 仍未配置。迁移背景、验证结果及 BetterMe 走查范围见 [`docs/implementation-update-2026-12-21.md`](implementation-update-2026-12-21.md)。

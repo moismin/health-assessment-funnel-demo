@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { Prisma, PrismaClient, type AssessmentResult as AssessmentResultRow, type AssessmentSession as AssessmentSessionRow } from "@prisma/client";
+import { Prisma, PrismaClient, type AssessmentResult as AssessmentResultRow, type AssessmentSession as AssessmentSessionRow, type ConsentStatus, type PaymentProvider } from "@prisma/client";
 import { AppError, calculateAssessment, validateAssessment, validateStep, type AssessmentInput, type AssessmentResult } from "./domain.ts";
 
 type StoredResult = AssessmentResult & { createdAt: string };
@@ -15,6 +15,9 @@ function timestamp(): string {
 function toStoredResult(row: AssessmentResultRow): StoredResult {
   return {
     bmi: Number(row.bmi),
+    bmiCategory: row.bmiCategory as AssessmentResult["bmiCategory"],
+    targetBmi: Number(row.targetBmi),
+    targetBmiCategory: row.targetBmiCategory as AssessmentResult["targetBmiCategory"],
     recommendedCalories: row.recommendedCalories,
     targetDate: row.targetDate?.toISOString().slice(0, 10) ?? null,
     trajectory: row.trajectory as unknown as AssessmentResult["trajectory"],
@@ -43,7 +46,7 @@ export class Store {
     const session = await this.db.$transaction(async (tx) => {
       const user = await tx.user.create({ data: {} });
       const created = await tx.assessmentSession.create({
-        data: { id: sessionId, userId: user.id, questionnaireVersion: "v1", updatedAt: new Date(now) },
+        data: { id: sessionId, userId: user.id, questionnaireVersion: "v2", updatedAt: new Date(now) },
       });
       await tx.sessionToken.create({ data: { tokenHash: hashToken(token), sessionId: created.id } });
       await tx.subscription.create({ data: { sessionId: created.id, updatedAt: new Date(now) } });
@@ -69,6 +72,7 @@ export class Store {
       this.db.subscription.findUnique({ where: { sessionId: session.id } }),
       this.db.assessmentResult.findUnique({ where: { sessionId: session.id }, select: { id: true } }),
     ]);
+    const contact = await this.db.questionnaireContact.findUnique({ where: { sessionId: session.id } });
     const answers: Record<string, unknown> = {};
     for (const row of rows) answers[row.stepKey] = row.data;
     return {
@@ -79,6 +83,21 @@ export class Store {
       completedSteps: Object.keys(answers).sort(),
       answers,
       subscription: subscription ? { status: subscription.status, activated_at: subscription.activatedAt?.toISOString() ?? null } : { status: "inactive", activated_at: null },
+      contact: contact ? {
+        email: contact.email,
+        emailConsent: contact.emailConsent,
+        emailPolicyVersion: contact.emailPolicyVersion,
+        countryCode: contact.countryCode,
+        timezone: contact.timezone,
+        lastPaymentNoticeStatus: contact.lastPaymentNoticeStatus,
+        lastPaymentNoticeAt: contact.lastPaymentNoticeAt?.toISOString() ?? null,
+      } : null,
+      orders: await this.db.order.findMany({
+        where: { sessionId: session.id },
+        orderBy: { createdAt: "desc" },
+        take: 5,
+        select: { id: true, status: true, provider: true, amountMinor: true, currency: true, createdAt: true, paidAt: true, notificationStatus: true },
+      }),
       hasResult: Boolean(result),
     };
   }
@@ -135,6 +154,9 @@ export class Store {
         data: {
           sessionId: session.id,
           bmi: calculated.bmi,
+          bmiCategory: calculated.bmiCategory,
+          targetBmi: calculated.targetBmi,
+          targetBmiCategory: calculated.targetBmiCategory,
           recommendedCalories: calculated.recommendedCalories,
           targetDate: calculated.targetDate ? new Date(`${calculated.targetDate}T00:00:00.000Z`) : null,
           trajectory: calculated.trajectory as unknown as Prisma.InputJsonValue,
@@ -162,16 +184,335 @@ export class Store {
     const session = await this.findSession(token);
     const result = await this.db.assessmentResult.findUnique({ where: { sessionId: session.id }, select: { id: true } });
     if (!result) throw new AppError(409, "RESULT_NOT_READY", "生成测评结果后才能模拟支付");
+    const current = await this.db.subscription.findUnique({ where: { sessionId: session.id } });
+    if (!current) throw new AppError(500, "SUBSCRIPTION_MISSING", "测评订阅记录不存在");
+    if (current.status !== "active") {
+      // Keep the original endpoint as a compatibility shim, but send it through
+      // the same offer -> order -> payment_event -> entitlement path as the UI.
+      // New clients should use the explicit order endpoints instead.
+      let pending = await this.db.order.findFirst({
+        where: { sessionId: session.id, status: "payment_pending" },
+        orderBy: { createdAt: "desc" },
+      });
+      if (!pending) {
+        const plan = await this.db.planCatalog.findFirst({ where: { active: true }, orderBy: { periodDays: "asc" } });
+        if (!plan) throw new AppError(500, "PLAN_CATALOG_NOT_READY", "演示方案目录尚未初始化");
+        const listPrice = plan.demoListPriceMinor;
+        const discount = Number(plan.demoDiscountPercent);
+        if (listPrice <= 0 || !Number.isFinite(discount) || discount < 0 || discount >= 100) {
+          throw new AppError(500, "PLAN_PRICE_NOT_READY", "演示方案价格配置无效");
+        }
+        const now = new Date();
+        const finalPrice = Math.round(listPrice * (1 - discount / 100));
+        pending = await this.db.$transaction(async (tx) => {
+          const exposure = await tx.offerExposure.create({
+            data: {
+              sessionId: session.id,
+              planId: plan.id,
+              planKeySnapshot: plan.planKey,
+              periodDaysSnapshot: plan.periodDays,
+              currency: "CNY",
+              listPriceMinor: listPrice,
+              discountPercent: discount,
+              finalPriceMinor: finalPrice,
+              source: "mock-legacy-api",
+              experimentKey: "demo-v1-legacy",
+              shownAt: now,
+            },
+          });
+          return tx.order.create({
+            data: {
+              sessionId: session.id,
+              offerExposureId: exposure.id,
+              status: "payment_pending",
+              provider: "alipay",
+              amountMinor: finalPrice,
+              currency: "CNY",
+              paymentIntentRef: `mock_legacy_${randomUUID()}`,
+              planSnapshot: { planKey: plan.planKey, displayName: plan.displayName, periodDays: plan.periodDays, content: plan.contentJson as Prisma.InputJsonValue },
+              pricingSnapshot: { source: "mock-legacy-api", listPriceMinor: listPrice, discountPercent: String(discount), finalPriceMinor: finalPrice, currency: "CNY", offerExposureId: exposure.id, shownAt: now.toISOString(), expiresAt: null },
+            },
+          });
+        });
+      }
+      await this.simulateOrderPayment(token, pending.id);
+    }
+    const subscription = await this.db.subscription.findUnique({ where: { sessionId: session.id } });
+    return { status: "active", activatedAt: subscription?.activatedAt?.toISOString() ?? timestamp(), sessionId: session.id };
+  }
+
+  /**
+   * Optional consent placeholder. The UI does not force this step in the
+   * interview prototype, but the record is ready for a real privacy gate.
+   */
+  async saveHealthConsent(token: string | undefined, raw: unknown): Promise<Record<string, unknown>> {
+    const session = await this.findSession(token);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new AppError(422, "VALIDATION_ERROR", "health consent must be an object");
+    }
+    const data = raw as Record<string, unknown>;
+    const extra = Object.keys(data).filter((key) => !["consentType", "policyVersion", "consentPlace", "status"].includes(key));
+    if (extra.length) throw new AppError(422, "VALIDATION_ERROR", "health consent contains unsupported fields", { fields: extra });
+    const consentType = typeof data.consentType === "string" ? data.consentType.trim() : "";
+    const policyVersion = typeof data.policyVersion === "string" ? data.policyVersion.trim() : "";
+    const consentPlace = typeof data.consentPlace === "string" ? data.consentPlace.trim() : "";
+    if (!consentType || consentType.length > 120) throw new AppError(422, "VALIDATION_ERROR", "consentType is required and must be at most 120 characters", { field: "consentType" });
+    if (!policyVersion || policyVersion.length > 80) throw new AppError(422, "VALIDATION_ERROR", "policyVersion is required and must be at most 80 characters", { field: "policyVersion" });
+    if (!consentPlace || consentPlace.length > 120) throw new AppError(422, "VALIDATION_ERROR", "consentPlace is required and must be at most 120 characters", { field: "consentPlace" });
+    const status = data.status === undefined ? "granted" : data.status;
+    if (status !== "granted" && status !== "withdrawn") throw new AppError(422, "VALIDATION_ERROR", "status must be granted or withdrawn", { field: "status" });
     const now = new Date();
-    const subscription = await this.db.$transaction(async (tx) => {
-      const current = await tx.subscription.findUnique({ where: { sessionId: session.id } });
-      if (!current) throw new AppError(500, "SUBSCRIPTION_MISSING", "测评订阅记录不存在");
-      if (current.status === "active") return current;
-      return tx.subscription.update({
+    const saved = await this.db.healthConsent.upsert({
+      where: { sessionId_consentType_policyVersion: { sessionId: session.id, consentType, policyVersion } },
+      create: { sessionId: session.id, consentType, policyVersion, consentPlace, status: status as ConsentStatus, grantedAt: status === "granted" ? now : null },
+      update: { consentPlace, status: status as ConsentStatus, grantedAt: status === "granted" ? now : null },
+    });
+    return { id: saved.id, consentType: saved.consentType, policyVersion: saved.policyVersion, consentPlace: saved.consentPlace, status: saved.status, grantedAt: saved.grantedAt?.toISOString() ?? null };
+  }
+
+  async getHealthConsents(token: string | undefined): Promise<Record<string, unknown>> {
+    const session = await this.findSession(token);
+    const rows = await this.db.healthConsent.findMany({ where: { sessionId: session.id }, orderBy: { createdAt: "asc" } });
+    return { consents: rows.map((row) => ({ id: row.id, consentType: row.consentType, policyVersion: row.policyVersion, consentPlace: row.consentPlace, status: row.status, grantedAt: row.grantedAt?.toISOString() ?? null, createdAt: row.createdAt.toISOString() })) };
+  }
+
+  async saveContact(token: string | undefined, raw: unknown): Promise<Record<string, unknown>> {
+    const session = await this.findSession(token);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new AppError(422, "VALIDATION_ERROR", "contact must be an object");
+    }
+    const data = raw as Record<string, unknown>;
+    const extra = Object.keys(data).filter((key) => !["email", "emailConsent", "countryCode", "timezone"].includes(key));
+    if (extra.length) throw new AppError(422, "VALIDATION_ERROR", "contact contains unsupported fields", { fields: extra });
+    const email = typeof data.email === "string" ? data.email.trim().toLowerCase() : "";
+    if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new AppError(422, "VALIDATION_ERROR", "请输入有效的邮箱地址", { field: "email" });
+    }
+    if (typeof data.emailConsent !== "boolean") {
+      throw new AppError(422, "VALIDATION_ERROR", "emailConsent must be a boolean", { field: "emailConsent" });
+    }
+    const countryCode = data.countryCode === undefined ? null : typeof data.countryCode === "string" ? data.countryCode.trim().toUpperCase() : "";
+    if (countryCode !== null && !/^[A-Z]{2}$/.test(countryCode)) {
+      throw new AppError(422, "VALIDATION_ERROR", "countryCode must be a two-letter country code", { field: "countryCode" });
+    }
+    const timezone = data.timezone === undefined ? null : typeof data.timezone === "string" ? data.timezone.trim() : "";
+    if (timezone !== null && (!timezone || timezone.length > 80)) {
+      throw new AppError(422, "VALIDATION_ERROR", "timezone must be at most 80 characters", { field: "timezone" });
+    }
+    if (!await this.db.assessmentResult.findUnique({ where: { sessionId: session.id }, select: { id: true } })) {
+      throw new AppError(409, "RESULT_NOT_READY", "完成测评后再保存联系邮箱");
+    }
+    const now = new Date();
+    const saved = await this.db.questionnaireContact.upsert({
+      where: { sessionId: session.id },
+      create: {
+        sessionId: session.id,
+        email,
+        emailConsent: data.emailConsent,
+        emailConsentedAt: data.emailConsent ? now : null,
+        emailPolicyVersion: data.emailConsent ? "mock-email-consent-v1" : null,
+        countryCode,
+        timezone,
+        updatedAt: now,
+      },
+      update: {
+        email,
+        emailConsent: data.emailConsent,
+        emailConsentedAt: data.emailConsent ? now : null,
+        emailPolicyVersion: data.emailConsent ? "mock-email-consent-v1" : null,
+        countryCode,
+        timezone,
+        updatedAt: now,
+      },
+    });
+    return { email: saved.email, emailConsent: saved.emailConsent, countryCode: saved.countryCode, timezone: saved.timezone, savedAt: saved.updatedAt.toISOString() };
+  }
+
+  async createOfferExposure(token: string | undefined): Promise<{ offers: Array<Record<string, unknown>> }> {
+    const session = await this.findSession(token);
+    if (!await this.db.assessmentResult.findUnique({ where: { sessionId: session.id }, select: { id: true } })) {
+      throw new AppError(409, "RESULT_NOT_READY", "完成测评后才能查看方案");
+    }
+    const plans = await this.db.planCatalog.findMany({ where: { active: true }, orderBy: { periodDays: "asc" } });
+    if (plans.length < 3) throw new AppError(500, "PLAN_CATALOG_NOT_READY", "演示方案目录尚未初始化");
+    const offers = [];
+    for (const plan of plans) {
+      const price = plan.demoListPriceMinor;
+      const discount = Number(plan.demoDiscountPercent);
+      if (price <= 0 || !Number.isFinite(discount) || discount < 0 || discount >= 100) {
+        throw new AppError(500, "PLAN_PRICE_NOT_READY", "演示方案价格配置无效");
+      }
+      const finalPrice = Math.round(price * (1 - discount / 100));
+      const exposure = await this.db.offerExposure.create({
+        data: {
+          sessionId: session.id,
+          planId: plan.id,
+          planKeySnapshot: plan.planKey,
+          periodDaysSnapshot: plan.periodDays,
+          currency: "CNY",
+          listPriceMinor: price,
+          discountPercent: discount,
+          finalPriceMinor: finalPrice,
+          source: "mock-demo",
+          experimentKey: "demo-v1",
+        },
+      });
+      offers.push({
+        offerExposureId: exposure.id,
+        planKey: plan.planKey,
+        displayName: plan.displayName,
+        periodDays: plan.periodDays,
+        listPriceMinor: price,
+        discountPercent: discount,
+        finalPriceMinor: finalPrice,
+        currency: "CNY",
+        isMockPrice: true,
+        content: plan.contentJson,
+      });
+    }
+    return { offers };
+  }
+
+  async createOrder(token: string | undefined, raw: unknown): Promise<Record<string, unknown>> {
+    const session = await this.findSession(token);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new AppError(422, "VALIDATION_ERROR", "order request must be an object");
+    const data = raw as Record<string, unknown>;
+    const extra = Object.keys(data).filter((key) => !["offerExposureId", "provider"].includes(key));
+    if (extra.length) throw new AppError(422, "VALIDATION_ERROR", "order request contains unsupported fields", { fields: extra });
+    const offerExposureId = typeof data.offerExposureId === "string" ? data.offerExposureId : "";
+    const provider = data.provider;
+    if (!/^[0-9a-f-]{36}$/i.test(offerExposureId)) throw new AppError(422, "VALIDATION_ERROR", "选择的方案无效", { field: "offerExposureId" });
+    if (provider !== "alipay" && provider !== "wechat_pay") throw new AppError(422, "VALIDATION_ERROR", "请选择支付宝或微信支付演示渠道", { field: "provider" });
+    const offer = await this.db.offerExposure.findFirst({
+      where: { id: offerExposureId, sessionId: session.id },
+      include: { plan: true },
+    });
+    if (!offer) throw new AppError(404, "OFFER_NOT_FOUND", "该方案不属于当前测评或已失效");
+    if (offer.expiresAt && offer.expiresAt <= new Date()) throw new AppError(409, "OFFER_EXPIRED", "该演示方案已过期，请重新获取方案");
+    if (!await this.db.assessmentResult.findUnique({ where: { sessionId: session.id }, select: { id: true } })) {
+      throw new AppError(409, "RESULT_NOT_READY", "完成测评后才能建立订单");
+    }
+    const now = new Date();
+    const order = await this.db.$transaction(async (tx) => {
+      await tx.offerExposure.update({ where: { id: offer.id }, data: { selectedAt: now } });
+      return tx.order.create({
+        data: {
+          sessionId: session.id,
+          offerExposureId: offer.id,
+          status: "payment_pending",
+          provider: provider as PaymentProvider,
+          amountMinor: offer.finalPriceMinor,
+          currency: "CNY",
+          paymentIntentRef: `mock_${randomUUID()}`,
+          planSnapshot: {
+            planKey: offer.planKeySnapshot,
+            displayName: offer.plan.displayName,
+            periodDays: offer.periodDaysSnapshot,
+            content: offer.plan.contentJson as Prisma.InputJsonValue,
+          },
+          pricingSnapshot: {
+            source: "mock-demo",
+            listPriceMinor: offer.listPriceMinor,
+            discountPercent: offer.discountPercent.toString(),
+            finalPriceMinor: offer.finalPriceMinor,
+            currency: offer.currency,
+            offerExposureId: offer.id,
+            shownAt: offer.shownAt.toISOString(),
+            expiresAt: offer.expiresAt?.toISOString() ?? null,
+          },
+        },
+      });
+    });
+    return {
+      orderId: order.id,
+      status: order.status,
+      provider: order.provider,
+      amountMinor: order.amountMinor,
+      currency: order.currency,
+      simulated: true,
+      message: "模拟订单已创建；不会向支付宝或微信发送请求，不会扣款。",
+    };
+  }
+
+  async simulateOrderPayment(token: string | undefined, orderId: string): Promise<Record<string, unknown>> {
+    const session = await this.findSession(token);
+    if (!/^[0-9a-f-]{36}$/i.test(orderId)) throw new AppError(404, "ORDER_NOT_FOUND", "找不到该订单");
+    const currentOrder = await this.db.order.findFirst({ where: { id: orderId, sessionId: session.id } });
+    if (!currentOrder) throw new AppError(404, "ORDER_NOT_FOUND", "找不到该订单");
+    if (!currentOrder.provider) throw new AppError(409, "ORDER_PROVIDER_MISSING", "订单没有选择支付演示渠道");
+    const now = new Date();
+    const eventId = `mock:${currentOrder.provider}:${currentOrder.id}:paid`;
+    const completed = await this.db.$transaction(async (tx) => {
+      const order = await tx.order.findUnique({ where: { id: currentOrder.id }, include: { offerExposure: { include: { plan: true } } } });
+      if (!order) throw new AppError(404, "ORDER_NOT_FOUND", "找不到该订单");
+      if (order.status === "active") return { order, alreadyPaid: true };
+      if (order.status !== "payment_pending") throw new AppError(409, "ORDER_NOT_PAYABLE", "订单当前状态不允许模拟支付");
+      const contact = await tx.questionnaireContact.findUnique({ where: { sessionId: session.id } });
+      const noticeStatus = contact?.email && contact.emailConsent ? "pending" as const : "suppressed" as const;
+      await tx.paymentEvent.upsert({
+        where: { provider_providerEventId: { provider: order.provider!, providerEventId: eventId } },
+        create: {
+          orderId: order.id,
+          provider: order.provider!,
+          providerEventId: eventId,
+          eventType: "mock-payment-confirmed",
+          status: "applied",
+          signatureVerified: false,
+          payloadJson: { simulation: true, provider: order.provider, orderId: order.id, receivedAt: now.toISOString() },
+          appliedAt: now,
+        },
+        update: {},
+      });
+      const activeOrder = await tx.order.update({ where: { id: order.id }, data: { status: "active", paidAt: now, updatedAt: now, notificationStatus: noticeStatus, notificationAttemptedAt: null } });
+      await tx.subscription.update({
         where: { sessionId: session.id },
         data: { status: "active", activatedAt: now, updatedAt: now },
       });
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
-    return { status: "active", activatedAt: subscription.activatedAt?.toISOString() ?? timestamp(), sessionId: session.id };
+      const content = order.offerExposure.plan.contentJson as Record<string, unknown>;
+      await tx.entitlement.upsert({
+        where: { orderId_entitlementKey: { orderId: order.id, entitlementKey: "starter-wellness-plan" } },
+        create: {
+          orderId: order.id,
+          sessionId: session.id,
+          entitlementKey: "starter-wellness-plan",
+          status: "active",
+          contentJson: content as Prisma.InputJsonValue,
+        },
+        update: { status: "active", revokedAt: null, contentJson: content as Prisma.InputJsonValue },
+      });
+      await tx.questionnaireContact.updateMany({
+        where: { sessionId: session.id },
+        data: { lastPaymentNoticeStatus: noticeStatus, lastPaymentNoticeAt: now },
+      });
+      return { order: activeOrder, alreadyPaid: false, noticeStatus };
+    });
+    return {
+      simulated: true,
+      alreadyPaid: completed.alreadyPaid,
+      orderId: completed.order.id,
+      status: completed.order.status,
+      provider: completed.order.provider,
+      amountMinor: completed.order.amountMinor,
+      currency: completed.order.currency,
+      entitlementKey: "starter-wellness-plan",
+      notificationStatus: completed.alreadyPaid ? "pending-or-suppressed" : completed.noticeStatus,
+      message: "这是模拟支付：未调用真实支付平台、未发生资金扣款；邮箱通知状态只记录待发送/不发送，不会实际发邮件。",
+    };
+  }
+
+  async getEntitlements(token: string | undefined): Promise<Record<string, unknown>> {
+    const session = await this.findSession(token);
+    const rows = await this.db.entitlement.findMany({
+      where: { sessionId: session.id },
+      orderBy: { grantedAt: "asc" },
+      select: { entitlementKey: true, status: true, grantedAt: true, revokedAt: true, contentJson: true },
+    });
+    return { entitlements: rows.map((row) => ({
+      key: row.entitlementKey,
+      status: row.status,
+      grantedAt: row.grantedAt.toISOString(),
+      revokedAt: row.revokedAt?.toISOString() ?? null,
+      content: row.contentJson,
+    })) };
   }
 }

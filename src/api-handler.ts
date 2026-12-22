@@ -92,7 +92,7 @@ export async function handleApiRequest(request: Request, store: Store): Promise<
     if (method === "POST" && pathname === "/api/sessions/current/complete") {
       const version = parseVersion(request, await readJson(request));
       const result = await store.complete(token, version);
-      return jsonResponse({ status: "completed", result: { bmi: result.bmi, recommendedCalories: result.recommendedCalories, algorithmVersion: result.algorithmVersion } }, 201);
+      return jsonResponse({ status: "completed", result: { bmi: result.bmi, bmiCategory: result.bmiCategory, targetBmi: result.targetBmi, targetBmiCategory: result.targetBmiCategory, recommendedCalories: result.recommendedCalories, algorithmVersion: result.algorithmVersion } }, 201);
     }
 
     if (method === "GET" && pathname === "/api/sessions/current/result") {
@@ -102,7 +102,14 @@ export async function handleApiRequest(request: Request, store: Store): Promise<
           access: "preview",
           member: false,
           bmi: result.bmi,
+          bmiCategory: result.bmiCategory,
+          targetBmi: result.targetBmi,
+          targetBmiCategory: result.targetBmiCategory,
           recommendedCalories: result.recommendedCalories,
+          previewCurve: {
+            start: { week: 0, bmi: result.bmi },
+            target: { week: result.trajectory.at(-1)?.week ?? 0, bmi: result.targetBmi },
+          },
           algorithmVersion: result.algorithmVersion,
           locked: { targetDate: true, trajectory: true },
           message: "完整的目标预测日期与体重曲线可在模拟订阅后查看。",
@@ -112,6 +119,9 @@ export async function handleApiRequest(request: Request, store: Store): Promise<
         access: "full",
         member: true,
         bmi: result.bmi,
+        bmiCategory: result.bmiCategory,
+        targetBmi: result.targetBmi,
+        targetBmiCategory: result.targetBmiCategory,
         recommendedCalories: result.recommendedCalories,
         targetDate: result.targetDate,
         trajectory: result.trajectory,
@@ -119,6 +129,48 @@ export async function handleApiRequest(request: Request, store: Store): Promise<
         inputs: result.inputs,
         createdAt: result.createdAt,
       });
+    }
+
+    if (method === "POST" && pathname === "/api/sessions/current/contact") {
+      return jsonResponse(await store.saveContact(token, await readJson(request)));
+    }
+
+    // Health consent is an optional privacy placeholder for this interview
+    // prototype. The UI does not force it, but the API keeps the same separate
+    // resource boundary as the competitor funnel.
+    if (method === "GET" && pathname === "/api/sessions/current/health-consents") {
+      return jsonResponse(await store.getHealthConsents(token));
+    }
+    if (method === "POST" && pathname === "/api/sessions/current/health-consents") {
+      return jsonResponse(await store.saveHealthConsent(token, await readJson(request)));
+    }
+
+    if (method === "POST" && pathname === "/api/sessions/current/offers") {
+      if (!isEmptyObject(await readJson(request))) throw new AppError(422, "VALIDATION_ERROR", "获取方案不接受额外字段");
+      return jsonResponse(await store.createOfferExposure(token));
+    }
+
+    if (method === "POST" && pathname === "/api/sessions/current/orders") {
+      return jsonResponse(await store.createOrder(token, await readJson(request)), 201);
+    }
+
+    if (method === "GET" && pathname === "/api/sessions/current/entitlements") {
+      return jsonResponse(await store.getEntitlements(token));
+    }
+
+    const orderPaymentMatch = pathname.match(/^\/api\/orders\/([^/]+)\/simulate-payment$/);
+    if (method === "POST" && orderPaymentMatch) {
+      if (!isEmptyObject(await readJson(request))) throw new AppError(422, "VALIDATION_ERROR", "模拟确认不接受支付结果字段");
+      return jsonResponse(await store.simulateOrderPayment(token, decodeURIComponent(orderPaymentMatch[1])));
+    }
+
+    const orderMatch = pathname.match(/^\/api\/orders\/([^/]+)$/);
+    if (method === "GET" && orderMatch) {
+      const current = await store.getCurrent(token);
+      const orders = (current.orders as Array<Record<string, unknown>> | undefined) ?? [];
+      const found = orders.find((order) => order.id === decodeURIComponent(orderMatch[1]));
+      if (!found) throw new AppError(404, "ORDER_NOT_FOUND", "找不到该订单");
+      return jsonResponse(found);
     }
 
     if (method === "POST" && pathname === "/api/pay") {

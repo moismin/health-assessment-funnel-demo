@@ -3,8 +3,8 @@ generator client {
 }
 
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
   directUrl = env("DIRECT_URL")
 }
 
@@ -30,6 +30,13 @@ enum AssessmentStep {
   @@map("assessment_step")
 }
 
+enum ConsentStatus {
+  granted
+  withdrawn
+
+  @@map("consent_status")
+}
+
 model User {
   id        String              @id @default(uuid()) @db.Uuid
   createdAt DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
@@ -39,18 +46,23 @@ model User {
 }
 
 model AssessmentSession {
-  id                  String             @id @default(uuid()) @db.Uuid
-  userId              String             @map("user_id") @db.Uuid
-  status              SessionStatus      @default(draft)
-  version             Int                @default(0)
-  questionnaireVersion String            @default("v1") @map("questionnaire_version")
-  createdAt           DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt           DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
-  user                User               @relation(fields: [userId], references: [id], onDelete: Cascade)
-  token               SessionToken?
-  answers             AssessmentAnswer[]
-  result              AssessmentResult?
-  subscription        Subscription?
+  id                   String                @id @default(uuid()) @db.Uuid
+  userId               String                @map("user_id") @db.Uuid
+  status               SessionStatus         @default(draft)
+  version              Int                   @default(0)
+  questionnaireVersion String                @default("v1") @map("questionnaire_version")
+  createdAt            DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
+  user                 User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  token                SessionToken?
+  answers              AssessmentAnswer[]
+  result               AssessmentResult?
+  subscription         Subscription?
+  healthConsents       HealthConsent[]
+  contact              QuestionnaireContact?
+  offerExposures       OfferExposure[]
+  orders               Order[]
+  entitlements         Entitlement[]
 
   @@index([userId, updatedAt], map: "idx_sessions_user_updated")
   @@map("assessment_sessions")
@@ -82,15 +94,193 @@ model AssessmentResult {
   id                  String            @id @default(uuid()) @db.Uuid
   sessionId           String            @unique @map("session_id") @db.Uuid
   bmi                 Decimal           @db.Decimal(4, 1)
+  bmiCategory         String            @map("bmi_category") @db.VarChar(20)
+  targetBmi           Decimal           @map("target_bmi") @db.Decimal(4, 1)
+  targetBmiCategory   String            @map("target_bmi_category") @db.VarChar(20)
   recommendedCalories Int               @map("recommended_calories")
   targetDate          DateTime?         @map("target_date") @db.Date
   trajectory          Json              @map("trajectory_json") @db.JsonB
   algorithmVersion    String            @map("algorithm_version")
   inputs              Json              @map("inputs_json") @db.JsonB
   createdAt           DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime          @updatedAt @map("updated_at") @db.Timestamptz(6)
+  recomputedAt        DateTime?         @map("recomputed_at") @db.Timestamptz(6)
+  lastRecomputeReason String?           @map("last_recompute_reason") @db.VarChar(80)
   session             AssessmentSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
 
   @@map("assessment_results")
+}
+
+model HealthConsent {
+  id            String            @id @default(uuid()) @db.Uuid
+  sessionId     String            @map("session_id") @db.Uuid
+  consentType   String            @map("consent_type")
+  policyVersion String            @map("policy_version")
+  consentPlace  String            @map("consent_place")
+  grantedAt     DateTime?         @map("granted_at") @db.Timestamptz(6)
+  status        ConsentStatus     @default(granted)
+  createdAt     DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  session       AssessmentSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionId, consentType, policyVersion], map: "health_consents_session_type_policy_key")
+  @@index([sessionId, createdAt], map: "idx_health_consents_session_created")
+  @@map("health_consents")
+}
+
+model QuestionnaireContact {
+  id                      String                 @id @default(uuid()) @db.Uuid
+  sessionId               String                 @unique @map("session_id") @db.Uuid
+  email                   String?
+  emailConsent            Boolean                @default(false) @map("email_consent")
+  emailConsentedAt        DateTime?              @map("email_consented_at") @db.Timestamptz(6)
+  emailPolicyVersion      String?                @map("email_policy_version")
+  countryCode             String?                @map("country_code") @db.VarChar(2)
+  timezone                String?                @db.VarChar(80)
+  lastPaymentNoticeStatus ContactDeliveryStatus? @map("last_payment_notice_status")
+  lastPaymentNoticeAt     DateTime?              @map("last_payment_notice_at") @db.Timestamptz(6)
+  createdAt               DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt               DateTime               @updatedAt @map("updated_at") @db.Timestamptz(6)
+  session                 AssessmentSession      @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@map("questionnaire_contacts")
+}
+
+model PlanCatalog {
+  id                  String          @id @default(uuid()) @db.Uuid
+  planKey             String          @unique @map("plan_key") @db.VarChar(80)
+  periodDays          Int             @map("period_days")
+  displayName         String          @map("display_name") @db.VarChar(160)
+  contentJson         Json            @map("content_json") @db.JsonB
+  demoListPriceMinor  Int             @default(0) @map("demo_list_price_minor")
+  demoDiscountPercent Decimal         @default(0) @map("demo_discount_percent") @db.Decimal(5, 2)
+  active              Boolean         @default(true)
+  createdAt           DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  offers              OfferExposure[]
+
+  @@map("plan_catalog")
+}
+
+model OfferExposure {
+  id                 String            @id @default(uuid()) @db.Uuid
+  sessionId          String            @map("session_id") @db.Uuid
+  planId             String            @map("plan_id") @db.Uuid
+  planKeySnapshot    String            @map("plan_key_snapshot") @db.VarChar(80)
+  periodDaysSnapshot Int               @map("period_days_snapshot")
+  currency           String            @default("CNY") @db.VarChar(3)
+  listPriceMinor     Int               @map("list_price_minor")
+  discountPercent    Decimal           @map("discount_percent") @db.Decimal(5, 2)
+  finalPriceMinor    Int               @map("final_price_minor")
+  source             String            @db.VarChar(80)
+  experimentKey      String?           @map("experiment_key") @db.VarChar(120)
+  shownAt            DateTime          @default(now()) @map("shown_at") @db.Timestamptz(6)
+  expiresAt          DateTime?         @map("expires_at") @db.Timestamptz(6)
+  selectedAt         DateTime?         @map("selected_at") @db.Timestamptz(6)
+  plan               PlanCatalog       @relation(fields: [planId], references: [id], onDelete: Restrict)
+  session            AssessmentSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  orders             Order[]
+
+  @@index([sessionId, shownAt], map: "idx_offer_exposures_session_shown")
+  @@map("offer_exposures")
+}
+
+enum OrderStatus {
+  draft
+  pricing_locked
+  payment_pending
+  paid
+  fulfillment_pending
+  active
+  payment_failed
+  canceled
+  refunded
+
+  @@map("order_status")
+}
+
+enum PaymentProvider {
+  alipay
+  wechat_pay
+
+  @@map("payment_provider")
+}
+
+enum PaymentEventStatus {
+  received
+  verified
+  rejected
+  applied
+
+  @@map("payment_event_status")
+}
+
+enum ContactDeliveryStatus {
+  pending
+  sent
+  failed
+  suppressed
+
+  @@map("contact_delivery_status")
+}
+
+model Order {
+  id                      String                 @id @default(uuid()) @db.Uuid
+  sessionId               String                 @map("session_id") @db.Uuid
+  offerExposureId         String                 @map("offer_exposure_id") @db.Uuid
+  status                  OrderStatus            @default(pricing_locked)
+  provider                PaymentProvider?
+  amountMinor             Int                    @map("amount_minor")
+  currency                String                 @default("CNY") @db.VarChar(3)
+  planSnapshot            Json                   @map("plan_snapshot") @db.JsonB
+  pricingSnapshot         Json                   @map("pricing_snapshot") @db.JsonB
+  paymentIntentRef        String?                @map("payment_intent_ref") @db.VarChar(180)
+  createdAt               DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt               DateTime               @updatedAt @map("updated_at") @db.Timestamptz(6)
+  paidAt                  DateTime?              @map("paid_at") @db.Timestamptz(6)
+  notificationStatus      ContactDeliveryStatus? @map("notification_status")
+  notificationAttemptedAt DateTime?              @map("notification_attempted_at") @db.Timestamptz(6)
+  session                 AssessmentSession      @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  offerExposure           OfferExposure          @relation(fields: [offerExposureId], references: [id], onDelete: Restrict)
+  paymentEvents           PaymentEvent[]
+  entitlements            Entitlement[]
+
+  @@index([sessionId, createdAt], map: "idx_orders_session_created")
+  @@index([status, updatedAt], map: "idx_orders_status_updated")
+  @@map("orders")
+}
+
+model PaymentEvent {
+  id                String             @id @default(uuid()) @db.Uuid
+  orderId           String             @map("order_id") @db.Uuid
+  provider          PaymentProvider
+  providerEventId   String             @map("provider_event_id") @db.VarChar(180)
+  eventType         String             @map("event_type") @db.VarChar(100)
+  status            PaymentEventStatus @default(received)
+  signatureVerified Boolean            @default(false) @map("signature_verified")
+  payloadJson       Json               @map("payload_json") @db.JsonB
+  receivedAt        DateTime           @default(now()) @map("received_at") @db.Timestamptz(6)
+  appliedAt         DateTime?          @map("applied_at") @db.Timestamptz(6)
+  order             Order              @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerEventId], map: "payment_events_provider_event_key")
+  @@index([orderId, receivedAt], map: "idx_payment_events_order_received")
+  @@map("payment_events")
+}
+
+model Entitlement {
+  id             String            @id @default(uuid()) @db.Uuid
+  orderId        String            @map("order_id") @db.Uuid
+  sessionId      String            @map("session_id") @db.Uuid
+  entitlementKey String            @map("entitlement_key") @db.VarChar(100)
+  status         String            @default("active") @db.VarChar(30)
+  grantedAt      DateTime          @default(now()) @map("granted_at") @db.Timestamptz(6)
+  revokedAt      DateTime?         @map("revoked_at") @db.Timestamptz(6)
+  contentJson    Json              @map("content_json") @db.JsonB
+  order          Order             @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  session        AssessmentSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@unique([orderId, entitlementKey], map: "entitlements_order_key_key")
+  @@index([sessionId, status], map: "idx_entitlements_session_status")
+  @@map("entitlements")
 }
 
 model Subscription {

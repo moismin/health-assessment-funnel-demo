@@ -117,7 +117,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, store: Store, p
       const body = await readJson(req);
       const version = parseVersion(req, body);
       const result = await store.complete(token, version);
-      sendJson(res, 201, { status: "completed", result: { bmi: result.bmi, recommendedCalories: result.recommendedCalories, algorithmVersion: result.algorithmVersion } });
+      sendJson(res, 201, { status: "completed", result: { bmi: result.bmi, bmiCategory: result.bmiCategory, targetBmi: result.targetBmi, targetBmiCategory: result.targetBmiCategory, recommendedCalories: result.recommendedCalories, algorithmVersion: result.algorithmVersion } });
       return;
     }
     if (req.method === "GET" && pathname === "/api/sessions/current/result") {
@@ -127,7 +127,11 @@ async function handle(req: IncomingMessage, res: ServerResponse, store: Store, p
           access: "preview",
           member: false,
           bmi: result.bmi,
+          bmiCategory: result.bmiCategory,
+          targetBmi: result.targetBmi,
+          targetBmiCategory: result.targetBmiCategory,
           recommendedCalories: result.recommendedCalories,
+          previewCurve: { start: { week: 0, bmi: result.bmi }, target: { week: result.trajectory.at(-1)?.week ?? 0, bmi: result.targetBmi } },
           algorithmVersion: result.algorithmVersion,
           locked: { targetDate: true, trajectory: true },
           message: "完整的目標預測日期與體重曲線可在模擬訂閱後查看。",
@@ -138,6 +142,9 @@ async function handle(req: IncomingMessage, res: ServerResponse, store: Store, p
         access: "full",
         member: true,
         bmi: result.bmi,
+        bmiCategory: result.bmiCategory,
+        targetBmi: result.targetBmi,
+        targetBmiCategory: result.targetBmiCategory,
         recommendedCalories: result.recommendedCalories,
         targetDate: result.targetDate,
         trajectory: result.trajectory,
@@ -145,6 +152,39 @@ async function handle(req: IncomingMessage, res: ServerResponse, store: Store, p
         inputs: result.inputs,
         createdAt: result.createdAt,
       });
+      return;
+    }
+    if (req.method === "POST" && pathname === "/api/sessions/current/contact") {
+      sendJson(res, 200, await store.saveContact(token, await readJson(req)));
+      return;
+    }
+    if (req.method === "GET" && pathname === "/api/sessions/current/health-consents") {
+      sendJson(res, 200, await store.getHealthConsents(token));
+      return;
+    }
+    if (req.method === "POST" && pathname === "/api/sessions/current/health-consents") {
+      sendJson(res, 200, await store.saveHealthConsent(token, await readJson(req)));
+      return;
+    }
+    if (req.method === "POST" && pathname === "/api/sessions/current/offers") {
+      const body = await readJson(req);
+      if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length !== 0) throw new AppError(422, "VALIDATION_ERROR", "获取方案不接受额外字段");
+      sendJson(res, 200, await store.createOfferExposure(token));
+      return;
+    }
+    if (req.method === "POST" && pathname === "/api/sessions/current/orders") {
+      sendJson(res, 201, await store.createOrder(token, await readJson(req)));
+      return;
+    }
+    if (req.method === "GET" && pathname === "/api/sessions/current/entitlements") {
+      sendJson(res, 200, await store.getEntitlements(token));
+      return;
+    }
+    const paymentMatch = pathname.match(/^\/api\/orders\/([^/]+)\/simulate-payment$/);
+    if (req.method === "POST" && paymentMatch) {
+      const body = await readJson(req);
+      if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length !== 0) throw new AppError(422, "VALIDATION_ERROR", "模拟确认不接受支付结果字段");
+      sendJson(res, 200, await store.simulateOrderPayment(token, decodeURIComponent(paymentMatch[1])));
       return;
     }
     if (req.method === "POST" && pathname === "/api/pay") {

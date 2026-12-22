@@ -5,6 +5,7 @@ import nextEnv from "@next/env";
 import { PGlite } from "@electric-sql/pglite";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { Prisma, PrismaClient, type AssessmentStep } from "@prisma/client";
+import type { AssessmentInput } from "../src/domain.ts";
 
 nextEnv.loadEnvConfig(process.cwd());
 
@@ -118,6 +119,45 @@ function countsFor(data: DataSet): Counts {
   };
 }
 
+function inferredBmiCategory(value: number, gender: string): "underweight" | "normal" | "overweight" {
+  if (value < 18.5) return "underweight";
+  return value < (gender === "male" ? 26 : 25) ? "normal" : "overweight";
+}
+
+function upgradedLegacyResult(row: Row): {
+  bmiCategory: "underweight" | "normal" | "overweight";
+  targetBmi: Prisma.Decimal;
+  targetBmiCategory: "underweight" | "normal" | "overweight";
+  trajectory: Prisma.InputJsonValue;
+  inputs: Prisma.InputJsonValue;
+} {
+  const inputs = jsonValue(row.inputs_json, "assessment_results.inputs_json") as unknown as AssessmentInput;
+  const heightM = Number(inputs.body.heightCm) / 100;
+  const currentBmi = Number(row.bmi);
+  const goalWeight = Number(inputs.body.targetWeightKg);
+  if (!Number.isFinite(heightM) || heightM <= 0 || !Number.isFinite(goalWeight) || goalWeight <= 0) {
+    throw new Error("旧结果缺少可用于 backfill 目标 BMI 的身高或目标体重");
+  }
+  const targetBmi = Math.round((goalWeight / (heightM ** 2)) * 10) / 10;
+  const gender = String(inputs.profile.gender ?? "prefer_not_to_say");
+  const originalTrajectory = jsonValue(row.trajectory_json, "assessment_results.trajectory_json");
+  if (!Array.isArray(originalTrajectory)) throw new Error("旧结果 trajectory 不是数组，无法补入 BMI 曲线点");
+  const trajectory = originalTrajectory.map((point) => {
+    if (!point || typeof point !== "object" || typeof (point as Record<string, unknown>).weightKg !== "number") {
+      throw new Error("旧结果 trajectory 中存在无法识别的周数据点");
+    }
+    const pointValue = point as Record<string, unknown>;
+    return { ...pointValue, bmi: Math.round((Number(pointValue.weightKg) / (heightM ** 2)) * 10) / 10 };
+  });
+  return {
+    bmiCategory: inferredBmiCategory(currentBmi, gender),
+    targetBmi: new Prisma.Decimal(targetBmi),
+    targetBmiCategory: inferredBmiCategory(targetBmi, gender),
+    trajectory: trajectory as Prisma.InputJsonValue,
+    inputs: inputs as unknown as Prisma.InputJsonValue,
+  };
+}
+
 async function targetCounts(client: DataClient): Promise<Counts> {
   return {
     users: await client.user.count(),
@@ -211,20 +251,25 @@ async function assertSameContent(client: DataClient, data: DataSet): Promise<voi
   })).sort((a, b) => `${a.sessionId}:${a.stepKey}`.localeCompare(`${b.sessionId}:${b.stepKey}`));
   if (canonicalJson(sourceAnswers) !== canonicalJson(targetAnswers)) throw new Error("assessment_answers 内容核验失败");
 
-  const sourceResults = data.results.map((row) => ({
-    id: String(row.id),
-    sessionId: String(row.session_id),
-    bmi: new Prisma.Decimal(String(row.bmi)),
-    recommendedCalories: Number(row.recommended_calories),
-    targetDate: asNullableDate(row.target_date, "assessment_results.target_date"),
-    trajectory: jsonValue(row.trajectory_json, "assessment_results.trajectory_json"),
-    algorithmVersion: String(row.algorithm_version),
-    inputs: jsonValue(row.inputs_json, "assessment_results.inputs_json"),
-    createdAt: asDate(row.created_at, "assessment_results.created_at"),
-  })).sort((a, b) => a.sessionId.localeCompare(b.sessionId));
+  const sourceResults = data.results.map((row) => {
+    const extra = upgradedLegacyResult(row);
+    return {
+      id: String(row.id),
+      sessionId: String(row.session_id),
+      bmi: new Prisma.Decimal(String(row.bmi)),
+      ...extra,
+      recommendedCalories: Number(row.recommended_calories),
+      targetDate: asNullableDate(row.target_date, "assessment_results.target_date"),
+      algorithmVersion: String(row.algorithm_version),
+      createdAt: asDate(row.created_at, "assessment_results.created_at"),
+      updatedAt: asDate(row.created_at, "assessment_results.created_at"),
+      recomputedAt: null,
+      lastRecomputeReason: null,
+    };
+  }).sort((a, b) => a.sessionId.localeCompare(b.sessionId));
   const targetResults = await client.assessmentResult.findMany({
     orderBy: { sessionId: "asc" },
-    select: { id: true, sessionId: true, bmi: true, recommendedCalories: true, targetDate: true, trajectory: true, algorithmVersion: true, inputs: true, createdAt: true },
+    select: { id: true, sessionId: true, bmi: true, bmiCategory: true, targetBmi: true, targetBmiCategory: true, recommendedCalories: true, targetDate: true, trajectory: true, algorithmVersion: true, inputs: true, createdAt: true, updatedAt: true, recomputedAt: true, lastRecomputeReason: true },
   });
   if (canonicalJson(sourceResults) !== canonicalJson(targetResults)) throw new Error("assessment_results 内容核验失败");
 
@@ -304,12 +349,12 @@ async function importRows(client: PrismaClient, data: DataSet, recovery: Array<{
       id: String(row.id),
       sessionId: String(row.session_id),
       bmi: new Prisma.Decimal(String(row.bmi)),
+      ...upgradedLegacyResult(row),
       recommendedCalories: Number(row.recommended_calories),
       targetDate: asNullableDate(row.target_date, "assessment_results.target_date"),
-      trajectory: jsonValue(row.trajectory_json, "assessment_results.trajectory_json"),
       algorithmVersion: String(row.algorithm_version),
-      inputs: jsonValue(row.inputs_json, "assessment_results.inputs_json"),
       createdAt: asDate(row.created_at, "assessment_results.created_at"),
+      updatedAt: asDate(row.created_at, "assessment_results.created_at"),
     })) });
     console.log(`assessment_results imported: ${data.results.length}`);
 

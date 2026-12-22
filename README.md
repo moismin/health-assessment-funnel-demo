@@ -27,6 +27,12 @@ npm run dev
 | `PUT` | `/api/sessions/current/steps/:stepKey` | 增量保存 `profile`、`body` 或 `activity`；用 JSON `version` 或 `If-Match` 做乐观并发控制 |
 | `POST` | `/api/sessions/current/complete` | 检查全部步骤后由服务端计算和保存结果 |
 | `GET` | `/api/sessions/current/result` | 未订阅时只返回预览字段；订阅后才返回日期、曲线和输入快照 |
+| `POST` | `/api/sessions/current/contact` | 保存邮箱、通知同意和可选地区/时区；不实际发邮件 |
+| `GET/POST` | `/api/sessions/current/health-consents` | 读取/记录健康数据同意占位；当前 UI 不强制装配 |
+| `POST` | `/api/sessions/current/offers` | 创建并返回 7/28/84 天模拟方案的 offer snapshot |
+| `POST` | `/api/sessions/current/orders` | 以支付宝/微信为模拟渠道创建 CNY 演示订单；不调用真实支付接口 |
+| `POST` | `/api/orders/:orderId/simulate-payment` | 记录幂等 mock payment event，激活订单/订阅/概念权益 |
+| `GET` | `/api/sessions/current/entitlements` | 返回付款后的概念内容权益 |
 | `POST` | `/api/pay` | 模拟支付并激活当前 session 的订阅；拒绝客户端传入会员状态 |
 | `GET` | `/api/health` | 健康检查 |
 
@@ -43,7 +49,7 @@ erDiagram
   ASSESSMENT_SESSION ||--|| SUBSCRIPTION : gates
 ```
 
-Prisma schema 和 PostgreSQL migration 定义 `users`、`assessment_sessions`、`session_tokens`、`assessment_answers`、`assessment_results` 和 `subscriptions` 六张表。字段、关系、复合主键、唯一约束、索引和级联行为见 [`docs/database-schema.md`](docs/database-schema.md)。答案以 `(session_id, step_key)` 为唯一键，使用当前版本号更新会 upsert；带旧版本号的重试返回 `409`，目前没有 `Idempotency-Key` 机制。session 的 `version` 用于拒绝陈旧页面覆盖新答案。结果保存输入快照、算法版本和曲线，方便复现。
+Prisma schema 和 PostgreSQL migration 现在还包含 `health_consents`、`questionnaire_contacts`、`plan_catalog`、`offer_exposures`、`orders`、`payment_events` 和 `entitlements`。字段、关系、复合主键、唯一约束、索引和级联行为见 [`docs/database-schema.md`](docs/database-schema.md)。答案以 `(session_id, step_key)` 为唯一键，使用当前版本号更新会 upsert；带旧版本号的重试返回 `409`，目前没有 `Idempotency-Key` 机制。session 的 `version` 用于拒绝陈旧页面覆盖新答案。结果保存输入快照、当前/目标 BMI、分类、算法版本和带 BMI 点的曲线。
 
 ### 模拟支付调用
 
@@ -54,7 +60,7 @@ BASE=http://127.0.0.1:3000
 JAR=.cookies.txt
 
 curl -sS -c "$JAR" -b "$JAR" -H 'Content-Type: application/json' -d '{}' "$BASE/api/sessions"
-curl -sS -c "$JAR" -b "$JAR" -X PUT -H 'Content-Type: application/json' -d '{"version":0,"data":{"gender":"female","goal":"lose_weight"}}' "$BASE/api/sessions/current/steps/profile"
+curl -sS -c "$JAR" -b "$JAR" -X PUT -H 'Content-Type: application/json' -d '{"version":0,"data":{"gender":"female","ageBand":"18_29","goal":"lose_weight","currentBuild":"plus_sized","targetBuild":"mid_sized"}}' "$BASE/api/sessions/current/steps/profile"
 curl -sS -c "$JAR" -b "$JAR" -X PUT -H 'Content-Type: application/json' -d '{"version":1,"data":{"age":28,"heightCm":168,"weightKg":70,"targetWeightKg":64}}' "$BASE/api/sessions/current/steps/body"
 curl -sS -c "$JAR" -b "$JAR" -X PUT -H 'Content-Type: application/json' -d '{"version":2,"data":{"frequency":"moderate"}}' "$BASE/api/sessions/current/steps/activity"
 curl -sS -c "$JAR" -b "$JAR" -X POST -H 'Content-Type: application/json' -d '{"version":3}' "$BASE/api/sessions/current/complete"
@@ -76,16 +82,17 @@ DIRECT_URL=postgres://...direct.../postgres?sslmode=require
 
 `DATABASE_URL` 用于应用运行时连接，`DIRECT_URL` 给 `prisma migrate deploy` 使用。不要把真实密码写入仓库或 README。Prisma Postgres 支持通过 Prisma Console 创建空数据库；如果要把已有 PostgreSQL 快照导入 Prisma Postgres，应按 `pg_dump` → `pg_restore` → 行数核对 → 切换连接串的流程操作。当前本地 PGlite 数据只有演示记录，Vercel 不会读取本地 `data/pglite` 目录。
 
-当前本机已把 `data/pglite/` 的测试数据导入截图所示 Prisma Postgres Development 数据库：6 张表共 24 条记录，已核对表行数、ID、内容、migration checksum 与 session token hash。部署和完整说明见 [`docs/prisma-postgres-migration.md`](docs/prisma-postgres-migration.md)。迁移 URL 保存在 Git 忽略的 `.env.migration.local`；`data/migration-private/` 保存本机压缩源库备份和恢复 token 文件，均不得提交或分享。
+本机已把 `data/pglite/` 的初始演示数据导入截图所示 Prisma Postgres Development 数据库，并完成两次 migration、行数/ID/内容、migration checksum 与 session token hash 核验。扩展 migration 后云库为 14 张 public 表；后续演示 session 的数量会随走查变化，以只读核验命令输出为准。部署和完整说明见 [`docs/prisma-postgres-migration.md`](docs/prisma-postgres-migration.md)。迁移 URL 保存在 Git 忽略的 `.env.migration.local`；`data/migration-private/` 保存本机压缩源库备份和恢复 token 文件，均不得提交或分享。
 
 可重复执行以下只读检查：
 
 ```powershell
 npm run db:check-cloud
+# 只有在云库尚未产生新的演示 session 时，才运行初始快照的逐行核验
 npm run db:verify-local-import:cloud
 ```
 
-不要再运行首次用的 `npm run db:migrate:cloud` 或 `npm run db:import-local:cloud`；当前云库已有表和数据，重新执行会被空库保护检查拒绝。
+`db:check-cloud` 会检查 14 张表和两次 migration checksum。`db:verify-local-import:cloud` 是初始 PGlite 快照的严格行数/内容核验；云端后来新增 session 后，它会如实报告行数漂移，不应为了让它通过而清理云数据。不要再运行首次用的 `npm run db:migrate:cloud` 或 `npm run db:import-local:cloud`；当前云库已有表和数据，重新执行会被空库保护检查拒绝。
 
 ## 算法假设
 
@@ -97,23 +104,31 @@ npm run db:verify-local-import:cloud
 
 估算仅用于演示产品流程，不是营养处方或医疗建议。真实产品应由合格专业人员审定算法与边界后再开放使用。
 
+### 本轮竞品数据流补充
+
+- 问卷现在收集性别、年龄区间、精确年龄、身高、当前体重、当前体型、目标体重、目标体型和运动频率。年龄区间与体型会进入 JSONB 答案快照；它们不改变后续问卷分支。
+- 服务端用身高和当前/目标体重计算两个 BMI，并按性别选择演示展示分类（偏瘦 / 正常 / 偏重）。这是产品展示假设，不是医学诊断标准；人物性别示意图可以由前端依据 `gender` 选择，算法仍保存并使用原始答案快照。
+- 免费结果返回 BMI、目标 BMI、分类和两个预览曲线端点；完整结果才返回按周体重/BMI 轨迹和目标日期。
+- 付款前需要填写邮箱；邮箱同意与健康同意分开建模。付款成功时只记录 `pending` 或 `suppressed` 的通知状态，不实际发送邮件。
+- 方案、订单、支付事件和权益已分开建模。支付宝/微信只是模拟渠道，价格是项目内“演示价”，不代表 BetterMe 报价，也不调用真实支付接口。
+
 ## 自动化测试
 
 ```powershell
 npm test
 ```
 
-当前有 19 个单元及 HTTP/Prisma 集成测试，涵盖 BMI 和摄入公式、预测日期、输入边界、精度、目标合理性、热量上下限、逐步保存与恢复、乱序提交、版本冲突、session cookie 隔离、异常请求、缺步骤时拒绝完成、支付前后权限响应、重复支付以及 PostgreSQL DDL 表/索引/约束。API 集成测试通过 Prisma Client 连接本地 PGlite PostgreSQL-wire server；GitHub Actions 则启动 PostgreSQL 16 服务、执行 `prisma migrate deploy` 后再跑 HTTP/Prisma 集成测试。另有 `npm run typecheck` 静态类型检查。我也在浏览器里人工走完本项目流程并验证刷新恢复，结果见补充实施记录；这不是 Playwright 自动化覆盖。远程 CI 已运行成功，最新状态以本页徽章及 [Actions 记录](https://github.com/moismin/health-assessment-funnel-demo/actions/workflows/test.yml)为准。
+当前有 21 个单元及 HTTP/Prisma 集成测试，涵盖 BMI 和摄入公式、年龄区间、当前/目标 BMI 分类、目标合理性、热量上下限、逐步保存与恢复、乱序提交、版本冲突、session cookie 隔离、异常请求、健康同意、邮箱/地区时区、offer snapshot、订单通知状态、支付宝/微信模拟渠道、幂等 mock payment event、概念权益、缺步骤时拒绝完成、支付前后权限响应以及 PostgreSQL DDL 表/索引/约束。API 集成测试通过 Prisma Client 连接本地 PGlite PostgreSQL-wire server；GitHub Actions 则启动 PostgreSQL 16 服务、执行 `prisma migrate deploy` 后再跑 HTTP/Prisma 集成测试。另有 `npm run typecheck` 静态类型检查。我也在浏览器里人工走完本项目流程并验证刷新恢复，结果见补充实施记录；这不是 Playwright 自动化覆盖。远程 CI 已运行成功，最新状态以本页徽章及 [Actions 记录](https://github.com/moismin/health-assessment-funnel-demo/actions/workflows/test.yml)为准。
 
-## BetterMe 走查
+## 参考竞品：BetterMe Quiz Funnel
 
-已记录首页年龄选择与可见政策链接，见 [`docs/betterme-walkthrough.md`](docs/betterme-walkthrough.md)。后续题目和订阅前后结果尚未观察；记录中说明了停止原因，未对未见页面做推断。
+完整产品调研与走查记录见 [`docs/funnel-observations.md`](docs/funnel-observations.md)；逐页原始记录保留在 [`docs/betterme-walkthrough.md`](docs/betterme-walkthrough.md)。本轮落地过程见 [`docs/funnel-implementation.md`](docs/funnel-implementation.md)。整合文档把真实浏览器走查、用户补充的 BMI/offer/付款边界观察，以及本地 HTML、`__NEXT_DATA__`、bundle 中的页面配置、答案结构、接口线索和推荐数据库设计放在同一条数据流里。虚构问卷数据仅用于走查；具体 BMI 和价格未写入记录，支付未确认；61%/71% 促销标为动态走查观察。
 
 ## AI 协作复盘
 
 - AI 协助把题目拆成 session/答案/结果/订阅数据关系、接口契约、算法纯函数和对应测试用例；本地执行测试后再根据实际行为调整。
 - 我采用了版本号乐观锁、答案 upsert 和免费/会员两种服务端响应投影。测试不只检查页面是否隐藏曲线，也检查免费 JSON 中没有 `trajectory`、`targetDate` 和输入快照。
-- 一开始 npm 默认源解析 Prisma 包很慢，Docker 服务也未启动；随后切换到可用的 npm 镜像、将 Prisma binary mirror 配到对应镜像，并手动完成 Prisma engines 下载，最终成功生成 Prisma Client 和接通本地 PGlite。PGlite 的 PostgreSQL-wire 兼容用于本地开发与测试；正式托管 PostgreSQL 未在当前环境验证，仍需配置数据库后运行 migration 和线上 smoke test。
+- 一开始 npm 默认源解析 Prisma 包很慢，Docker 服务也未启动；随后切换到可用的 npm 镜像、将 Prisma binary mirror 配到对应镜像，并手动完成 Prisma engines 下载，最终成功生成 Prisma Client 和接通本地 PGlite。PGlite 的 PostgreSQL-wire 兼容用于本地开发与测试；Prisma Postgres Development 已完成扩展 migration、演示数据导入和只读核验；Vercel 公网部署已完成，本轮未重新执行线上 smoke test。
 - 算法中的性别中性估值、摄入量上下限和目标变化速度都是演示假设，不是临床标准。它们需要产品/专业人员复核后才适合真实用户使用。
 
 ## 两天实施思路与顺序
@@ -122,7 +137,7 @@ npm test
 
 ## 第一版范围与尚未完成项
 
-当前运行时已从 SQLite 改为 Prisma Client + PostgreSQL provider，并完成 Next.js App Router 迁移；本地/自动化测试使用持久化或临时 PGlite 数据库。本机 PGlite 的数据也已实际导入截图所示 Prisma Postgres Development 数据库。完整 row counts、字段/ID 和 token-hash 核验已通过，细节见 [`docs/prisma-postgres-migration.md`](docs/prisma-postgres-migration.md)。仓库仍为 private；Vercel 环境变量和线上部署需在 Vercel 项目中配置，尚未完成。
+当前运行时已从 SQLite 改为 Prisma Client + PostgreSQL provider，并完成 Next.js App Router 迁移；本地/自动化测试使用持久化或临时 PGlite 数据库。本机 PGlite 的初始演示数据也已导入截图所示 Prisma Postgres Development 数据库，扩展 migration 与只读核验均已完成。完整 row counts、字段/ID、migration checksum 和 token-hash 核验见 [`docs/prisma-postgres-migration.md`](docs/prisma-postgres-migration.md)。Vercel 公网部署已完成；本轮未重新执行线上 cookie smoke test，真实邮件和真实支付 provider 仍未接入。
 
 ## 本轮补充实施记录
 

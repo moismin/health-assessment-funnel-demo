@@ -32,6 +32,7 @@ before(async () => {
     localDatabase = new PGlite();
     await localDatabase.waitReady;
     await localDatabase.exec(readFileSync(new URL("../prisma/migrations/20261221120000_init/migration.sql", import.meta.url), "utf8"));
+    await localDatabase.exec(readFileSync(new URL("../prisma/migrations/20261222010000_funnel_checkout_foundation/migration.sql", import.meta.url), "utf8"));
     pgPort = await getFreeTcpPort();
     pgServer = new PGLiteSocketServer({ db: localDatabase, port: pgPort, host: "127.0.0.1", maxConnections: 10 });
     await pgServer.start();
@@ -103,7 +104,7 @@ async function save(step: string, data: unknown, version: number): Promise<{ res
 async function finishAssessment(): Promise<void> {
   let version = 0;
   const steps = [
-    ["profile", { gender: "female", goal: "lose_weight" }],
+    ["profile", { gender: "female", ageBand: "18_29", goal: "lose_weight", currentBuild: "plus_sized", targetBuild: "mid_sized" }],
     ["body", { age: 28, heightCm: 168, weightKg: 70, targetWeightKg: 64 }],
     ["activity", { frequency: "moderate" }],
   ] as const;
@@ -124,12 +125,13 @@ test("creates a session and restores step answers after a subsequent read", asyn
   const noSession = await request("/api/sessions/current");
   assert.equal(noSession.response.status, 401);
   await createSession();
-  const profile = await save("profile", { gender: "female", goal: "lose_weight" }, 0);
+  const profileAnswer = { gender: "female", ageBand: "18_29", goal: "lose_weight", currentBuild: "plus_sized", targetBuild: "mid_sized" };
+  const profile = await save("profile", profileAnswer, 0);
   assert.equal(profile.response.status, 200);
   assert.equal(profile.data.version, 1);
   const current = await request("/api/sessions/current");
   assert.equal(current.response.status, 200);
-  assert.deepEqual(current.data.answers.profile, { gender: "female", goal: "lose_weight" });
+  assert.deepEqual(current.data.answers.profile, profileAnswer);
   assert.deepEqual(current.data.completedSteps, ["profile"]);
 });
 
@@ -149,11 +151,11 @@ test("allows out-of-order upserts and rejects stale concurrent versions", async 
 
 test("updates the same step without creating duplicates, while a stale retry conflicts", async () => {
   await createSession();
-  const original = await save("profile", { gender: "female", goal: "lose_weight" }, 0);
+  const original = await save("profile", { gender: "female", ageBand: "18_29", goal: "lose_weight", currentBuild: "plus_sized", targetBuild: "mid_sized" }, 0);
   assert.equal(original.response.status, 200);
-  const staleRetry = await save("profile", { gender: "female", goal: "lose_weight" }, 0);
+  const staleRetry = await save("profile", { gender: "female", ageBand: "18_29", goal: "lose_weight", currentBuild: "plus_sized", targetBuild: "mid_sized" }, 0);
   assert.equal(staleRetry.response.status, 409);
-  const currentVersionUpdate = await save("profile", { gender: "female", goal: "maintain" }, 1);
+  const currentVersionUpdate = await save("profile", { gender: "female", ageBand: "30_39", goal: "maintain", currentBuild: "plus_sized", targetBuild: "plus_sized" }, 1);
   assert.equal(currentVersionUpdate.response.status, 200);
   const current = await request("/api/sessions/current");
   assert.equal(current.data.version, 2);
@@ -164,14 +166,15 @@ test("updates the same step without creating duplicates, while a stale retry con
 test("isolates answers between session cookies", async () => {
   await createSession();
   const firstCookie = cookie;
-  await save("profile", { gender: "female", goal: "lose_weight" }, 0);
+  await save("profile", { gender: "female", ageBand: "18_29", goal: "lose_weight", currentBuild: "plus_sized", targetBuild: "mid_sized" }, 0);
   await createSession();
   const secondCookie = cookie;
   assert.notEqual(firstCookie, secondCookie);
   const secondSession = await request("/api/sessions/current");
   assert.deepEqual(secondSession.data.answers, {});
   const firstSession = await request("/api/sessions/current", { headers: { Cookie: firstCookie } });
-  assert.deepEqual(firstSession.data.answers.profile, { gender: "female", goal: "lose_weight" });
+  assert.equal(firstSession.data.answers.profile.ageBand, "18_29");
+  assert.equal(firstSession.data.answers.profile.goal, "lose_weight");
 });
 
 test("rejects invalid data without saving it", async () => {
@@ -187,7 +190,7 @@ test("rejects malformed, oversized and non-JSON requests with explicit status co
   await createSession();
   const missingType = await request("/api/sessions/current/steps/profile", {
     method: "PUT",
-    body: JSON.stringify({ version: 0, data: { gender: "female", goal: "lose_weight" } }),
+    body: JSON.stringify({ version: 0, data: { gender: "female", ageBand: "18_29", goal: "lose_weight", currentBuild: "plus_sized", targetBuild: "mid_sized" } }),
   });
   assert.equal(missingType.response.status, 415);
 
@@ -211,7 +214,7 @@ test("requires a version precondition before changing a step", async () => {
   const result = await request("/api/sessions/current/steps/profile", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ data: { gender: "female", goal: "lose_weight" } }),
+    body: JSON.stringify({ data: { gender: "female", ageBand: "18_29", goal: "lose_weight", currentBuild: "plus_sized", targetBuild: "mid_sized" } }),
   });
   assert.equal(result.response.status, 428);
 });
@@ -259,6 +262,71 @@ test("keeps protected fields out of the free response and reveals them after ide
   assert.ok(full.data.inputs.body);
 });
 
+test("keeps contact, offer, order, mock payment and entitlement states separate", async () => {
+  await createSession();
+  await finishAssessment();
+
+  const consent = await request("/api/sessions/current/health-consents", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ consentType: "health_data", policyVersion: "demo-privacy-v1", consentPlace: "result-preview" }),
+  });
+  assert.equal(consent.response.status, 200);
+  assert.equal(consent.data.status, "granted");
+  const consents = await request("/api/sessions/current/health-consents");
+  assert.equal(consents.response.status, 200);
+  assert.equal(consents.data.consents.length, 1);
+
+  const contact = await request("/api/sessions/current/contact", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email: "demo@example.com", emailConsent: true }),
+  });
+  assert.equal(contact.response.status, 200);
+  assert.equal(contact.data.emailConsent, true);
+
+  const offers = await request("/api/sessions/current/offers", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
+  assert.equal(offers.response.status, 200);
+  assert.equal(offers.data.offers.length, 3);
+  assert.ok(offers.data.offers.every((offer: any) => offer.isMockPrice === true && offer.currency === "CNY"));
+
+  const createdOrder = await request("/api/sessions/current/orders", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ offerExposureId: offers.data.offers[0].offerExposureId, provider: "alipay" }),
+  });
+  assert.equal(createdOrder.response.status, 201);
+  assert.equal(createdOrder.data.status, "payment_pending");
+  assert.equal(createdOrder.data.simulated, true);
+
+  const paid = await request(`/api/orders/${createdOrder.data.orderId}/simulate-payment`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
+  assert.equal(paid.response.status, 200);
+  assert.equal(paid.data.status, "active");
+  assert.equal(paid.data.provider, "alipay");
+  assert.equal(paid.data.notificationStatus, "pending");
+
+  const entitlements = await request("/api/sessions/current/entitlements");
+  assert.equal(entitlements.response.status, 200);
+  assert.equal(entitlements.data.entitlements.length, 1);
+  assert.equal(entitlements.data.entitlements[0].key, "starter-wellness-plan");
+
+  const repeated = await request(`/api/orders/${createdOrder.data.orderId}/simulate-payment`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
+  assert.equal(repeated.response.status, 200);
+  assert.equal(repeated.data.alreadyPaid, true);
+});
+
 test("serves the health endpoint", async () => {
   const result = await request("/api/health");
   assert.equal(result.response.status, 200);
@@ -269,12 +337,22 @@ test("serves the health endpoint", async () => {
 test("applies the PostgreSQL migration with expected tables, keys and checks", async () => {
   const tables = await queryRows<{ table_name: string }>(`SELECT table_name FROM information_schema.tables
     WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
-      AND table_name IN ('assessment_answers', 'assessment_results', 'assessment_sessions', 'session_tokens', 'subscriptions', 'users')
+      AND table_name IN (
+        'assessment_answers', 'assessment_results', 'assessment_sessions', 'session_tokens', 'subscriptions', 'users',
+        'health_consents', 'questionnaire_contacts', 'plan_catalog', 'offer_exposures', 'orders', 'payment_events', 'entitlements'
+      )
     ORDER BY table_name`);
   assert.deepEqual(tables.map((row) => row.table_name), [
     "assessment_answers",
     "assessment_results",
     "assessment_sessions",
+    "entitlements",
+    "health_consents",
+    "offer_exposures",
+    "orders",
+    "payment_events",
+    "plan_catalog",
+    "questionnaire_contacts",
     "session_tokens",
     "subscriptions",
     "users",
@@ -286,6 +364,13 @@ test("applies the PostgreSQL migration with expected tables, keys and checks", a
       'subscriptions_session_id_key', 'idx_sessions_user_updated', 'idx_answers_session'
     ) ORDER BY indexname`);
   assert.equal(indexes.length, 5);
+
+  const extensionIndexes = await queryRows<{ indexname: string }>(`SELECT indexname FROM pg_indexes
+    WHERE schemaname = 'public' AND indexname IN (
+      'health_consents_session_type_policy_key', 'questionnaire_contacts_session_id_key', 'plan_catalog_plan_key_key',
+      'payment_events_provider_event_key', 'entitlements_order_key_key'
+    ) ORDER BY indexname`);
+  assert.equal(extensionIndexes.length, 5);
 
   await assert.rejects(
     executeSql("INSERT INTO assessment_sessions (id, user_id, status, version, questionnaire_version, updated_at) VALUES (gen_random_uuid(), gen_random_uuid(), 'draft', -1, 'v1', now())"),
