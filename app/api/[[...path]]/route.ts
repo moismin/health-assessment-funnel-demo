@@ -3,6 +3,9 @@ import { handleApiRequest } from "@/src/api-handler";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+// /api/pay performs several sequential writes against managed PostgreSQL.
+// Allow enough time for remote database latency on Vercel.
+export const maxDuration = 60;
 
 function dispatch(request: Request): Promise<Response> {
   try {

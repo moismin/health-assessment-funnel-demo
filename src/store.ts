@@ -4,6 +4,10 @@ import { AppError, calculateAssessment, validateAssessment, validatePartialStep,
 
 type StoredResult = AssessmentResult & { createdAt: string };
 const SESSION_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+// Interactive transactions against managed PostgreSQL can take several seconds
+// when the database is remote. Keep a wider budget than Prisma's 5 s default so
+// /api/pay and the checkout path do not fail with P2028 on slower networks.
+const TRANSACTION_OPTIONS = { maxWait: 10_000, timeout: 30_000 } as const;
 
 function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
@@ -53,7 +57,7 @@ export class Store {
       await tx.sessionToken.create({ data: { tokenHash: hashToken(token), sessionId: created.id, expiresAt } });
       await tx.subscription.create({ data: { sessionId: created.id, updatedAt: new Date(now) } });
       return created;
-    });
+    }, TRANSACTION_OPTIONS);
     return { token, session: { id: session.id, status: session.status, version: session.version } };
   }
 
@@ -75,7 +79,7 @@ export class Store {
     await this.db.$transaction(async (tx) => {
       await tx.sessionToken.updateMany({ where: { sessionId: session.id, revokedAt: null }, data: { revokedAt: new Date() } });
       await tx.sessionToken.create({ data: { tokenHash: hashToken(nextToken), sessionId: session.id, expiresAt } });
-    });
+    }, TRANSACTION_OPTIONS);
     return { token: nextToken, expiresAt: expiresAt.toISOString() };
   }
 
@@ -162,7 +166,7 @@ export class Store {
         });
         await tx.assessmentSession.update({ where: { id: current.id }, data: { version: nextVersion, updatedAt: now } });
         return { sessionId: current.id, version: nextVersion, step, savedAt: now.toISOString() };
-      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, ...TRANSACTION_OPTIONS });
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") {
         throw new AppError(409, "VERSION_CONFLICT", "测评已在其他页面更新，请刷新后重试", { expectedVersion });
@@ -288,7 +292,7 @@ export class Store {
               pricingSnapshot: { source: "mock-legacy-api", listPriceMinor: listPrice, discountPercent: String(discount), finalPriceMinor: finalPrice, currency: "CNY", offerExposureId: exposure.id, shownAt: now.toISOString(), expiresAt: null },
             },
           });
-        });
+        }, TRANSACTION_OPTIONS);
       }
       await this.simulateOrderPayment(token, pending.id);
     }
@@ -477,7 +481,7 @@ export class Store {
           },
         },
       });
-    });
+    }, TRANSACTION_OPTIONS);
     return {
       orderId: order.id,
       status: order.status,
@@ -540,7 +544,7 @@ export class Store {
         data: { lastPaymentNoticeStatus: noticeStatus, lastPaymentNoticeAt: now },
       });
       return { order: activeOrder, alreadyPaid: false, noticeStatus };
-    });
+    }, TRANSACTION_OPTIONS);
     return {
       simulated: true,
       alreadyPaid: completed.alreadyPaid,
