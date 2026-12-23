@@ -2,7 +2,7 @@
 
 [![Test](https://github.com/moismin/health-assessment-funnel-demo/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/moismin/health-assessment-funnel-demo/actions/workflows/test.yml) · [GitHub 仓库](https://github.com/moismin/health-assessment-funnel-demo)（private）
 
-一个可本机运行、可部署到 Vercel 的 Next.js App Router 健康测评 funnel 原型，覆盖分步保存、进度恢复、服务端评估、免费/会员结果差异和模拟支付。前端使用 React/Next.js，API 使用 Next.js Route Handler，数据层使用 Prisma + PostgreSQL。无 `DATABASE_URL` 时，本地 `npm run dev` 用项目内持久化 PGlite 辅助开发；Vercel 部署必须配置托管 PostgreSQL。
+一个可本机运行、可部署到 Vercel 的 Next.js App Router 健康测评 funnel 原型，覆盖分步保存、进度恢复、服务端评估、免费/会员结果差异和模拟支付，并带 Node 测试与 Playwright 浏览器端到端测试。前端使用 React/Next.js，API 使用 Next.js Route Handler，数据层使用 Prisma + PostgreSQL。无 `DATABASE_URL` 时，本地 `npm run dev` 用项目内持久化 PGlite 辅助开发；Vercel 部署必须配置托管 PostgreSQL。
 
 ## 本机运行
 
@@ -14,7 +14,7 @@ npm run db:generate
 npm run dev
 ```
 
-打开 <http://127.0.0.1:3000>。第一次访问会创建匿名测评 session；按步骤填写后刷新页面，可以从数据库恢复已保存答案。结束时先看到免费结果，再点“模拟解锁完整计划”验证 `/api/pay` 的状态变化。`app/` 是 Next.js App Router 页面，`app/api/[[...path]]/route.ts` 是统一 API Route Handler。
+打开 <http://127.0.0.1:3000>。第一次访问会创建匿名测评 session；按步骤填写后刷新页面，可以从数据库恢复已保存答案。结束时先看到免费结果，再点“查看计划与支付方式”走完邮箱、方案与支付确认，验证状态变化。`app/` 是 Next.js App Router 页面，`app/api/[[...path]]/route.ts` 是统一 API Route Handler。
 
 本地开发默认使用持久化 PGlite。使用托管 PostgreSQL 时设置 `DATABASE_URL`（运行时 pooled URL）和 `DIRECT_URL`（Prisma migration 使用的 direct URL），再运行 `npm run db:migrate` 和 `npm run start`。Vercel 项目建议使用 `vercel-build`：它会生成 Prisma Client、执行迁移并构建 Next.js。不要在 Vercel 配置 `PGHOST`、`PGPORT` 或暴露 PGlite 开发 socket。
 
@@ -29,6 +29,7 @@ npm run dev
 | `PUT` | `/api/sessions/current/steps/:stepKey` | 增量保存 `profile`、`body` 或 `activity`；用 JSON `version` 或 `If-Match` 做乐观并发控制 |
 | `POST` | `/api/sessions/current/complete` | 检查全部步骤后由服务端计算和保存结果 |
 | `GET` | `/api/sessions/current/result` | 未订阅时只返回预览字段；订阅后才返回日期、曲线和输入快照 |
+| `GET` | `/api/demo/sessions/:sessionId/result` | 只读演示入口；仅允许名单内 session，可用 `?view=preview` 强制查看付费前投影；无需 cookie |
 | `POST` | `/api/sessions/current/contact` | 保存邮箱、通知同意和可选地区/时区；不实际发邮件 |
 | `GET/POST` | `/api/sessions/current/health-consents` | 读取/记录健康数据同意占位；当前 UI 不强制装配 |
 | `POST` | `/api/sessions/current/offers` | 创建并返回 7/28/84 天模拟方案的 offer snapshot |
@@ -72,6 +73,30 @@ curl -sS -b "$JAR" "$BASE/api/sessions/current/result"
 ```
 
 每次新建的 session ID 都不同；部署后把 `BASE` 替换为 Vercel 域名即可重放。不要把包含 session cookie 的文件提交到 Git。
+
+### 已支付演示 session 与付费前后对比
+
+鉴权使用 cookie 中的私有 token，因此 `sessionId` 本身不能直接读取普通接口。为了让评审不持有 token 也能对比付费前后的响应，项目提供了只读、无副作用的演示入口 `/api/demo/sessions/:sessionId/result`，只允许以下内置演示 session（不存在或不在名单内一律 `404`）：
+
+| 状态 | sessionId |
+| --- | --- |
+| 已支付（`subscription=active`，返回完整结果） | `1b3aa408-ced9-4ed2-8120-96fc84b2dbe0` |
+| 已支付 | `90d45988-6aff-49f2-9b0f-6881e920377e` |
+| 已支付 | `96b4a534-2a2d-4871-84d1-cb1c390d9565` |
+| 已完成但未支付（返回脱敏预览） | `3c5da504-e8f8-4124-aa83-72249da4b725` |
+
+```bash
+BASE=http://127.0.0.1:3000
+# 已支付 session 的完整结果
+curl -sS "$BASE/api/demo/sessions/1b3aa408-ced9-4ed2-8120-96fc84b2dbe0/result"
+# 同一个已支付 session 的“付费前”视角（只有 BMI 端点，没有日期/周数/轨迹/输入快照）
+curl -sS "$BASE/api/demo/sessions/1b3aa408-ced9-4ed2-8120-96fc84b2dbe0/result?view=preview"
+# 未支付 session 默认返回预览；显式索要完整结果会得到 402
+curl -sS "$BASE/api/demo/sessions/3c5da504-e8f8-4124-aa83-72249da4b725/result"
+curl -sS "$BASE/api/demo/sessions/3c5da504-e8f8-4124-aa83-72249da4b725/result?view=full"
+```
+
+如果部署指向另一个数据库，用逗号分隔的 `DEMO_SESSION_IDS` 环境变量覆盖内置名单；`view=preview` 始终可用，`view=full` 只有在 session 订阅为 `active` 时才返回完整数据，否则返回 `402 SUBSCRIPTION_REQUIRED`。该入口不接受写操作，也不会返回或暴露 session token。
 
 ### Vercel 环境变量
 
@@ -117,10 +142,34 @@ npm run db:verify-local-import:cloud
 ## 自动化测试
 
 ```powershell
-npm test
+npm test          # 27 个单元/HTTP/Prisma 集成测试
+npm run test:e2e  # Playwright Chromium 浏览器端到端测试
 ```
 
-当前有 21 个单元及 HTTP/Prisma 集成测试，涵盖 BMI 和摄入公式、年龄区间、当前/目标 BMI 分类、目标合理性、热量上下限、逐步保存与恢复、乱序提交、版本冲突、session cookie 隔离、异常请求、健康同意、邮箱/地区时区、offer snapshot、订单通知状态、支付宝/微信模拟渠道、幂等 mock payment event、概念权益、缺步骤时拒绝完成、支付前后权限响应以及 PostgreSQL DDL 表/索引/约束。API 集成测试通过 Prisma Client 连接本地 PGlite PostgreSQL-wire server；GitHub Actions 则启动 PostgreSQL 16 服务、执行 `prisma migrate deploy` 后再跑 HTTP/Prisma 集成测试。另有 `npm run typecheck` 静态类型检查。我也在浏览器里人工走完本项目流程并验证刷新恢复，结果见补充实施记录；这不是 Playwright 自动化覆盖。远程 CI 已运行成功，最新状态以本页徽章及 [Actions 记录](https://github.com/moismin/health-assessment-funnel-demo/actions/workflows/test.yml)为准。
+`npm test` 使用 Node 内置 test runner。当前 27 个测试涵盖：
+
+- 算法单元测试：BMI、摄入估值、目标日期、热量上下限、年龄区间、目标体重 70%/130% 与维持 ±3% 边界、缺失/非有限/非数字/越界/额外字段；
+- 保存与恢复集成测试：分步 upsert、中断后恢复、乱序、重复提交、版本冲突、双并发更新、cookie 隔离；
+- 数据校验 HTTP 边界：字符串数值、null、非整数年龄、空步骤、超范围身高/体重/目标体重、两位小数、`1e999`（解析为 Infinity）、会员字段注入；
+- 鉴权投影：非会员响应不含 `trajectory`、`targetDate`、`inputs`，也不含 `week`/`date`（避免用周数反推目标日期）；会员返回完整结果；
+- `/api/pay` 幂等支付，以及 UI 订单支付路径（orders + simulate-payment）后结果由 preview 变为 full；
+- 演示只读入口：付费前后投影、未支付时 `view=full` 返回 402、非名单 ID 返回 404；
+- PostgreSQL migration 的表、索引、CHECK 约束。
+
+API 集成测试通过 [`tests/http-harness.ts`](tests/http-harness.ts) 的薄适配层直接调用生产 `handleApiRequest`，不再复制路由实现。GitHub Actions 启动 PostgreSQL 16、执行 `prisma migrate deploy` 后运行上述测试、`npm run typecheck`、`npm run build`，再用 Chromium 对 `next start` 跑 Playwright。`npm run test:e2e` 覆盖：填写 9 个问题 → 中途刷新后端恢复进度 → 免费预览 → 邮箱/方案/模拟支付 → 完整结果 → 再刷新仍为完整结果。本地跑 E2E 前需要执行一次 `npx playwright install chromium`（若本机已有 Chrome/Edge，可设 `E2E_CHANNEL=chrome` 或 `E2E_CHANNEL=msedge` 直接复用，不需要下载）。
+
+### 覆盖取舍与暂未覆盖
+
+优先覆盖算法边界、服务端权限投影、版本并发和支付前后的状态迁移，因为这些位置一旦出错，会导致错误健康结论、付费内容泄漏或数据被陈旧写入覆盖。以下暂未覆盖，原因是本轮聚焦后端核心链路与单浏览器主流程：
+
+- 真实支付服务商的异步 webhook、验签、退款/拒付：题目只要求模拟支付；当前 `payment_events` 仅记录 mock 事件。
+- 真实邮件发送、通知队列与退信处理：目前只保存通知状态（`pending` / `suppressed`），不实际投递。
+- 多浏览器/多标签页人工并发与断网重试：服务端已用版本号 + `Serializable` 事务覆盖并发写入；未做浏览器级混沌测试，也未引入 `Idempotency-Key`。
+- 压力测试与性能基准：原型的演示数据量很小，优先保证正确性。
+- 浏览器兼容性矩阵：CI 目前只跑 Chromium。
+- 算法医学/营养学审核：性别中性公式、BMI 分类阈值、热量上下限与减重速度均为演示假设，不是临床标准。
+
+远程 CI 状态以本页徽章及 [Actions 记录](https://github.com/moismin/health-assessment-funnel-demo/actions/workflows/test.yml)为准。
 
 ## 参考竞品：BetterMe Quiz Funnel
 

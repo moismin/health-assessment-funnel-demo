@@ -53,6 +53,75 @@ function isEmptyObject(value: unknown): boolean {
   return Boolean(value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 0);
 }
 
+type StoredResult = Awaited<ReturnType<Store["result"]>>["result"];
+
+/**
+ * Fictional seeded sessions that reviewers can read without a cookie to compare
+ * the free and paid projections. Session tokens stay private; only these
+ * explicitly allowlisted demo session IDs are reachable through the read-only
+ * `/api/demo/sessions/:sessionId/result` endpoint. Set DEMO_SESSION_IDS to a
+ * comma-separated list to replace the built-in demo list.
+ */
+const DEFAULT_DEMO_SESSION_IDS = [
+  // Paid demo sessions from the seeded Prisma Postgres Development database.
+  "1b3aa408-ced9-4ed2-8120-96fc84b2dbe0",
+  "90d45988-6aff-49f2-9b0f-6881e920377e",
+  "96b4a534-2a2d-4871-84d1-cb1c390d9565",
+  // Completed but unpaid demo session, useful as the "before payment" view.
+  "3c5da504-e8f8-4124-aa83-72249da4b725",
+];
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isAllowlistedDemoSession(sessionId: string): boolean {
+  if (!UUID_PATTERN.test(sessionId)) return false;
+  const configured = process.env.DEMO_SESSION_IDS;
+  const allowed = (configured ? configured.split(",") : DEFAULT_DEMO_SESSION_IDS)
+    .map((value) => value.trim().toLowerCase())
+    .filter((value) => UUID_PATTERN.test(value));
+  return allowed.includes(sessionId.toLowerCase());
+}
+
+/**
+ * The free projection deliberately returns only the two BMI endpoints. Do not
+ * add weeks/dates here: the number of weeks combined with today's date would
+ * let a non-member reconstruct the protected target date.
+ */
+function previewResultPayload(result: StoredResult): Record<string, unknown> {
+  return {
+    access: "preview",
+    member: false,
+    bmi: result.bmi,
+    bmiCategory: result.bmiCategory,
+    targetBmi: result.targetBmi,
+    targetBmiCategory: result.targetBmiCategory,
+    recommendedCalories: result.recommendedCalories,
+    previewCurve: {
+      start: { bmi: result.bmi },
+      target: { bmi: result.targetBmi },
+    },
+    algorithmVersion: result.algorithmVersion,
+    locked: { targetDate: true, trajectory: true },
+    message: "完整的目标预测日期与体重曲线会在支付后显示。",
+  };
+}
+
+function fullResultPayload(result: StoredResult): Record<string, unknown> {
+  return {
+    access: "full",
+    member: true,
+    bmi: result.bmi,
+    bmiCategory: result.bmiCategory,
+    targetBmi: result.targetBmi,
+    targetBmiCategory: result.targetBmiCategory,
+    recommendedCalories: result.recommendedCalories,
+    targetDate: result.targetDate,
+    trajectory: result.trajectory,
+    algorithmVersion: result.algorithmVersion,
+    inputs: result.inputs,
+    createdAt: result.createdAt,
+  };
+}
+
 export async function handleApiRequest(request: Request, store: Store): Promise<Response> {
   try {
     const url = new URL(request.url);
@@ -96,6 +165,24 @@ export async function handleApiRequest(request: Request, store: Store): Promise<
       return jsonResponse(await store.getCurrent(token));
     }
 
+    // Read-only demo comparison endpoint. It never mutates data and only
+    // resolves session IDs that are explicitly allowlisted above.
+    const demoResultMatch = pathname.match(/^\/api\/demo\/sessions\/([^/]+)\/result$/);
+    if (method === "GET" && demoResultMatch) {
+      const sessionId = decodeURIComponent(demoResultMatch[1]);
+      if (!isAllowlistedDemoSession(sessionId)) {
+        throw new AppError(404, "DEMO_SESSION_NOT_FOUND", "找不到该演示 session");
+      }
+      const view = url.searchParams.get("view");
+      if (view !== null && view !== "preview" && view !== "full") {
+        throw new AppError(422, "VALIDATION_ERROR", "view 只能是 preview 或 full", { field: "view", allowed: ["preview", "full"] });
+      }
+      const { member, result } = await store.resultBySessionId(sessionId);
+      if (view === "preview" || (view === null && !member)) return jsonResponse(previewResultPayload(result));
+      if (!member) throw new AppError(402, "SUBSCRIPTION_REQUIRED", "该演示测评尚未支付，完整结果不可见");
+      return jsonResponse(fullResultPayload(result));
+    }
+
     const stepMatch = pathname.match(/^\/api\/sessions\/current\/steps\/([^/]+)$/);
     if (method === "PUT" && stepMatch) {
       const body = await readJson(request);
@@ -113,38 +200,7 @@ export async function handleApiRequest(request: Request, store: Store): Promise<
 
     if (method === "GET" && pathname === "/api/sessions/current/result") {
       const { member, result } = await store.result(token);
-      if (!member) {
-        return jsonResponse({
-          access: "preview",
-          member: false,
-          bmi: result.bmi,
-          bmiCategory: result.bmiCategory,
-          targetBmi: result.targetBmi,
-          targetBmiCategory: result.targetBmiCategory,
-          recommendedCalories: result.recommendedCalories,
-          previewCurve: {
-            start: { week: 0, bmi: result.bmi },
-            target: { week: result.trajectory.at(-1)?.week ?? 0, bmi: result.targetBmi },
-          },
-          algorithmVersion: result.algorithmVersion,
-          locked: { targetDate: true, trajectory: true },
-          message: "完整的目标预测日期与体重曲线会在支付后显示。",
-        });
-      }
-      return jsonResponse({
-        access: "full",
-        member: true,
-        bmi: result.bmi,
-        bmiCategory: result.bmiCategory,
-        targetBmi: result.targetBmi,
-        targetBmiCategory: result.targetBmiCategory,
-        recommendedCalories: result.recommendedCalories,
-        targetDate: result.targetDate,
-        trajectory: result.trajectory,
-        algorithmVersion: result.algorithmVersion,
-        inputs: result.inputs,
-        createdAt: result.createdAt,
-      });
+      return jsonResponse(member ? fullResultPayload(result) : previewResultPayload(result));
     }
 
     if (method === "POST" && pathname === "/api/sessions/current/contact") {

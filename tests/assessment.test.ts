@@ -36,8 +36,15 @@ test("returns no target date for a maintenance goal", () => {
 
 test("rejects missing, non-finite, non-numeric and out-of-range inputs", () => {
   assert.throws(() => validateAssessment({ profile: assessment.profile, activity: assessment.activity }), /required/);
+  for (const field of ["age", "heightCm", "weightKg", "targetWeightKg"] as const) {
+    const body: Record<string, unknown> = { ...assessment.body };
+    delete body[field];
+    assert.throws(() => validateAssessment({ ...assessment, body }), new RegExp(field), `missing ${field}`);
+  }
   assert.throws(() => validateStep("body", { age: 17, heightCm: 180, weightKg: 80, targetWeightKg: 72 }), /age/);
+  assert.throws(() => validateStep("body", { age: 28.5, heightCm: 180, weightKg: 80, targetWeightKg: 72 }), /age/);
   assert.throws(() => validateStep("body", { age: 28, heightCm: Number.NaN, weightKg: 80, targetWeightKg: 72 }), /heightCm/);
+  assert.throws(() => validateStep("body", { age: 28, heightCm: Number.POSITIVE_INFINITY, weightKg: 80, targetWeightKg: 72 }), /heightCm/);
   assert.throws(() => validateStep("body", { age: 28, heightCm: 180, weightKg: "80", targetWeightKg: 72 }), /weightKg/);
   assert.throws(() => validateStep("body", { age: 28, heightCm: 170.01, weightKg: 80, targetWeightKg: 72 }), /one decimal/);
   assert.throws(() => validateStep("body", { age: 28, heightCm: 180, weightKg: 80, targetWeightKg: 72, isMember: true }), /unsupported fields/);

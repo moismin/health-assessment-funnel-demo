@@ -22,7 +22,7 @@ type Result = {
   trajectory?: Array<{ week: number; weightKg: number; bmi: number; date: string }>;
   algorithmVersion: string;
 };
-type PreviewResult = Result & { previewCurve?: { start: { week: number; bmi: number }; target: { week: number; bmi: number } } };
+type PreviewResult = Result & { previewCurve?: { start: { bmi: number }; target: { bmi: number } } };
 type Offer = { offerExposureId: string; planKey: string; displayName: string; periodDays: number; listPriceMinor: number; discountPercent: number; finalPriceMinor: number; currency: "CNY"; isMockPrice: true; content: { diet?: string; exercise?: string; note?: string } };
 type Order = { orderId: string; status: string; provider: "alipay" | "wechat_pay"; amountMinor: number; currency: string; simulated: boolean };
 type Entitlement = { key: string; status: string; content?: { diet?: string; exercise?: string; note?: string } };
@@ -484,7 +484,7 @@ function EntitlementCard({ entitlements }: { entitlements: Entitlement[] }) {
 
 const bmiLabel = { underweight: "偏瘦", normal: "正常", overweight: "偏重" } as const;
 
-function PreviewCurve({ points }: { points: Array<{ week: number; bmi: number }> }) {
+function PreviewCurve({ points }: { points: Array<{ bmi: number }> }) {
   if (points.length !== 2) return null;
   const min = Math.min(...points.map((point) => point.bmi));
   const range = Math.max(1, Math.max(...points.map((point) => point.bmi)) - min);

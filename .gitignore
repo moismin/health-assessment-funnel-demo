@@ -13,6 +13,9 @@ data/migration-private/
 .cookies.txt
 .npm-cache/
 coverage/
+test-results/
+playwright-report/
+blob-report/
 【睿迄科技】全栈开发2天挑战.docx
 参考网页/
 ~$*.docx

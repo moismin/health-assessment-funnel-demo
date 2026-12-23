@@ -88,10 +88,18 @@ async function request(path: string, options: RequestInit = {}): Promise<{ respo
   return { response, data };
 }
 
-async function createSession(): Promise<void> {
+/** Same as request() but never attaches a session cookie (public demo endpoint). */
+async function anonymousRequest(path: string): Promise<{ response: Response; data: any }> {
+  const response = await fetch(`${baseUrl}${path}`);
+  const data = await response.json().catch(() => null);
+  return { response, data };
+}
+
+async function createSession(): Promise<any> {
   const result = await request("/api/sessions", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
   assert.equal(result.response.status, 201);
   assert.ok(cookie.startsWith("assessment_session="));
+  return result.data;
 }
 
 async function save(step: string, data: unknown, version: number): Promise<{ response: Response; data: any }> {
@@ -102,11 +110,14 @@ async function save(step: string, data: unknown, version: number): Promise<{ res
   });
 }
 
-async function finishAssessment(): Promise<void> {
+const baselineProfile = { gender: "female", ageBand: "18_29", goal: "lose_weight", currentBuild: "plus_sized", targetBuild: "mid_sized" };
+const baselineBody = { age: 28, heightCm: 168, weightKg: 70, targetWeightKg: 64 };
+
+async function completeCurrentSession(profile: Record<string, unknown> = baselineProfile, body: Record<string, unknown> = baselineBody): Promise<void> {
   let version = 0;
   const steps = [
-    ["profile", { gender: "female", ageBand: "18_29", goal: "lose_weight", currentBuild: "plus_sized", targetBuild: "mid_sized" }],
-    ["body", { age: 28, heightCm: 168, weightKg: 70, targetWeightKg: 64 }],
+    ["profile", profile],
+    ["body", body],
     ["activity", { frequency: "moderate" }],
   ] as const;
   for (const [step, data] of steps) {
@@ -120,6 +131,11 @@ async function finishAssessment(): Promise<void> {
     body: JSON.stringify({ version }),
   });
   assert.equal(completed.response.status, 201);
+}
+
+async function finishAssessment(): Promise<void> {
+  await createSession();
+  await completeCurrentSession();
 }
 
 test("creates a session and restores step answers after a subsequent read", async () => {
@@ -276,6 +292,10 @@ test("keeps protected fields out of the free response and reveals them after ide
   assert.equal("trajectory" in preview.data, false);
   assert.equal("targetDate" in preview.data, false);
   assert.equal("inputs" in preview.data, false);
+  // The preview must not leak the number of weeks (target date is derivable
+  // from today + weeks), nor any per-week trajectory fields.
+  assert.deepEqual(preview.data.previewCurve, { start: { bmi: preview.data.bmi }, target: { bmi: preview.data.targetBmi } });
+  assert.equal(/"week"|"date"/.test(JSON.stringify(preview.data)), false);
 
   const firstPay = await request("/api/pay", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
   const repeatedPay = await request("/api/pay", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
@@ -330,6 +350,11 @@ test("keeps contact, offer, order, mock payment and entitlement states separate"
   assert.equal(createdOrder.data.status, "payment_pending");
   assert.equal(createdOrder.data.simulated, true);
 
+  // Production-only route: confirm the real handler serves an order detail.
+  const fetchedOrder = await request(`/api/orders/${createdOrder.data.orderId}`);
+  assert.equal(fetchedOrder.response.status, 200);
+  assert.equal(fetchedOrder.data.id, createdOrder.data.orderId);
+
   const paid = await request(`/api/orders/${createdOrder.data.orderId}/simulate-payment`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -345,6 +370,14 @@ test("keeps contact, offer, order, mock payment and entitlement states separate"
   assert.equal(entitlements.data.entitlements.length, 1);
   assert.equal(entitlements.data.entitlements[0].key, "starter-wellness-plan");
 
+  // The UI checkout path (orders + simulate-payment) must also unlock the full
+  // result, not only the legacy /api/pay endpoint.
+  const afterOrderPayment = await request("/api/sessions/current/result");
+  assert.equal(afterOrderPayment.response.status, 200);
+  assert.equal(afterOrderPayment.data.member, true);
+  assert.equal(afterOrderPayment.data.access, "full");
+  assert.ok(Array.isArray(afterOrderPayment.data.trajectory));
+
   const repeated = await request(`/api/orders/${createdOrder.data.orderId}/simulate-payment`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -352,6 +385,162 @@ test("keeps contact, offer, order, mock payment and entitlement states separate"
   });
   assert.equal(repeated.response.status, 200);
   assert.equal(repeated.data.alreadyPaid, true);
+});
+
+test("rejects malformed, out-of-range and injected step payloads at the HTTP boundary", async () => {
+  await createSession();
+  const invalidBodies: Array<[string, unknown]> = [
+    ["string numbers", { age: "28", heightCm: 168, weightKg: 70, targetWeightKg: 64 }],
+    ["null height", { age: 28, heightCm: null, weightKg: 70, targetWeightKg: 64 }],
+    ["empty body step", {}],
+    ["non-integer age", { age: 28.5, heightCm: 168, weightKg: 70, targetWeightKg: 64 }],
+    ["height below minimum", { age: 28, heightCm: 119.9, weightKg: 70, targetWeightKg: 64 }],
+    ["height above maximum", { age: 28, heightCm: 230.1, weightKg: 70, targetWeightKg: 64 }],
+    ["weight below minimum", { age: 28, heightCm: 168, weightKg: 29.9, targetWeightKg: 30 }],
+    ["weight above maximum", { age: 28, heightCm: 168, weightKg: 300.1, targetWeightKg: 200 }],
+    ["target below minimum", { age: 28, heightCm: 168, weightKg: 70, targetWeightKg: 29.9 }],
+    ["target above maximum", { age: 28, heightCm: 168, weightKg: 70, targetWeightKg: 300.1 }],
+    ["two decimal places", { age: 28, heightCm: 168.05, weightKg: 70, targetWeightKg: 64 }],
+    ["member field injection", { age: 28, heightCm: 168, weightKg: 70, targetWeightKg: 64, subscription_status: "active" }],
+  ];
+  for (const [label, data] of invalidBodies) {
+    const result = await save("body", data, 0);
+    assert.equal(result.response.status, 422, label);
+  }
+  const injectedProfile = await save("profile", { ...baselineProfile, role: "admin" }, 0);
+  assert.equal(injectedProfile.response.status, 422);
+  const badEnum = await save("activity", { frequency: "extreme" }, 0);
+  assert.equal(badEnum.response.status, 422);
+  const unknownStep = await save("payment", { paid: true }, 0);
+  assert.equal(unknownStep.response.status, 404);
+  // 1e999 is valid JSON and parses to Infinity, which must also be rejected.
+  const nonFinite = await request("/api/sessions/current/steps/body", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: '{"version":0,"data":{"age":28,"heightCm":1e999,"weightKg":70,"targetWeightKg":64}}',
+  });
+  assert.equal(nonFinite.response.status, 422);
+  const current = await request("/api/sessions/current");
+  assert.equal(current.data.version, 0);
+  assert.deepEqual(current.data.answers, {});
+});
+
+test("blocks completion until every field is present, then accepts the boundary values", async () => {
+  await createSession();
+  let version = 0;
+  let saved = await save("profile", { gender: "female", ageBand: "18_29", goal: "lose_weight", currentBuild: "plus_sized" }, version);
+  assert.equal(saved.response.status, 200);
+  version = saved.data.version;
+  saved = await save("body", { age: 28, heightCm: 168, weightKg: 70 }, version);
+  assert.equal(saved.response.status, 200);
+  version = saved.data.version;
+  saved = await save("activity", { frequency: "moderate" }, version);
+  assert.equal(saved.response.status, 200);
+  version = saved.data.version;
+
+  const incomplete = await request("/api/sessions/current/complete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ version }),
+  });
+  assert.equal(incomplete.response.status, 422);
+  assert.equal(incomplete.data.error.code, "VALIDATION_ERROR");
+
+  saved = await save("profile", { targetBuild: "mid_sized" }, version);
+  assert.equal(saved.response.status, 200);
+  version = saved.data.version;
+  saved = await save("body", { targetWeightKg: 64 }, version);
+  assert.equal(saved.response.status, 200);
+  version = saved.data.version;
+  const completed = await request("/api/sessions/current/complete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ version }),
+  });
+  assert.equal(completed.response.status, 201);
+});
+
+test("enforces target-weight 70%/130% and maintenance 3% boundaries at completion", async () => {
+  const gainProfile = { ...baselineProfile, goal: "gain_weight" };
+  const maintainProfile = { ...baselineProfile, goal: "maintain" };
+  const heavyBody = { ...baselineBody, weightKg: 100, heightCm: 175 };
+  const cases: Array<[string, Record<string, unknown>, Record<string, unknown>, number]> = [
+    ["lose at 70% boundary", baselineProfile, { ...heavyBody, targetWeightKg: 70 }, 201],
+    ["lose below 70%", baselineProfile, { ...heavyBody, targetWeightKg: 69.9 }, 422],
+    ["lose target not below current", baselineProfile, { ...heavyBody, targetWeightKg: 100 }, 422],
+    ["gain at 130% boundary", gainProfile, { ...heavyBody, targetWeightKg: 130 }, 201],
+    ["gain above 130%", gainProfile, { ...heavyBody, targetWeightKg: 130.1 }, 422],
+    ["gain target not above current", gainProfile, { ...heavyBody, targetWeightKg: 100 }, 422],
+    ["maintain at +3% boundary", maintainProfile, { ...heavyBody, targetWeightKg: 103 }, 201],
+    ["maintain above +3%", maintainProfile, { ...heavyBody, targetWeightKg: 103.1 }, 422],
+    ["maintain below -3%", maintainProfile, { ...heavyBody, targetWeightKg: 96.9 }, 422],
+  ];
+  for (const [label, profile, body, expected] of cases) {
+    await createSession();
+    let version = 0;
+    for (const [step, data] of [["profile", profile], ["body", body], ["activity", { frequency: "moderate" }]] as const) {
+      const saved = await save(step, data, version);
+      assert.equal(saved.response.status, 200, `${label}: ${step}`);
+      version = saved.data.version;
+    }
+    const completed = await request("/api/sessions/current/complete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ version }),
+    });
+    assert.equal(completed.response.status, expected, label);
+    if (expected === 422) assert.equal(completed.data.error.code, "VALIDATION_ERROR", label);
+  }
+});
+
+test("serves allowlisted demo sessions without a cookie and switches preview to full after payment", async () => {
+  const previous = process.env.DEMO_SESSION_IDS;
+  try {
+    const created = await createSession();
+    process.env.DEMO_SESSION_IDS = created.sessionId;
+    await completeCurrentSession();
+
+    const unpaidPreview = await anonymousRequest(`/api/demo/sessions/${created.sessionId}/result`);
+    assert.equal(unpaidPreview.response.status, 200);
+    assert.equal(unpaidPreview.data.member, false);
+    assert.equal("trajectory" in unpaidPreview.data, false);
+    assert.equal("targetDate" in unpaidPreview.data, false);
+    assert.equal(/"week"|"date"/.test(JSON.stringify(unpaidPreview.data)), false);
+
+    const deniedFull = await anonymousRequest(`/api/demo/sessions/${created.sessionId}/result?view=full`);
+    assert.equal(deniedFull.response.status, 402);
+    assert.equal(deniedFull.data.error.code, "SUBSCRIPTION_REQUIRED");
+
+    const paid = await request("/api/pay", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    assert.equal(paid.response.status, 200);
+
+    const full = await anonymousRequest(`/api/demo/sessions/${created.sessionId}/result`);
+    assert.equal(full.response.status, 200);
+    assert.equal(full.data.member, true);
+    assert.ok(Array.isArray(full.data.trajectory));
+    assert.equal(typeof full.data.targetDate, "string");
+
+    const forcedPreview = await anonymousRequest(`/api/demo/sessions/${created.sessionId}/result?view=preview`);
+    assert.equal(forcedPreview.response.status, 200);
+    assert.equal(forcedPreview.data.member, false);
+    assert.deepEqual(forcedPreview.data.previewCurve, {
+      start: { bmi: full.data.bmi },
+      target: { bmi: full.data.targetBmi },
+    });
+
+    const badView = await anonymousRequest(`/api/demo/sessions/${created.sessionId}/result?view=everything`);
+    assert.equal(badView.response.status, 422);
+
+    const other = await createSession();
+    const hidden = await anonymousRequest(`/api/demo/sessions/${other.sessionId}/result`);
+    assert.equal(hidden.response.status, 404);
+    assert.equal(hidden.data.error.code, "DEMO_SESSION_NOT_FOUND");
+    const malformed = await anonymousRequest("/api/demo/sessions/not-a-uuid/result");
+    assert.equal(malformed.response.status, 404);
+  } finally {
+    if (previous === undefined) delete process.env.DEMO_SESSION_IDS;
+    else process.env.DEMO_SESSION_IDS = previous;
+  }
 });
 
 test("serves the health endpoint", async () => {

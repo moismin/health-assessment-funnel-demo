@@ -219,6 +219,22 @@ export class Store {
     return { member: subscription?.status === "active", result: toStoredResult(row) };
   }
 
+  /**
+   * Read-only result lookup by session ID for the allowlisted public demo
+   * endpoint. Authorization (which session IDs are public) lives in the API
+   * handler; this method is not used by any cookie-authenticated route.
+   */
+  async resultBySessionId(sessionId: string): Promise<{ member: boolean; result: StoredResult }> {
+    const session = await this.db.assessmentSession.findUnique({ where: { id: sessionId }, select: { id: true } });
+    if (!session) throw new AppError(404, "DEMO_SESSION_NOT_FOUND", "找不到该演示 session");
+    const [row, subscription] = await Promise.all([
+      this.db.assessmentResult.findUnique({ where: { sessionId: session.id } }),
+      this.db.subscription.findUnique({ where: { sessionId: session.id }, select: { status: true } }),
+    ]);
+    if (!row) throw new AppError(409, "RESULT_NOT_READY", "该演示 session 尚未完成测评");
+    return { member: subscription?.status === "active", result: toStoredResult(row) };
+  }
+
   async pay(token: string | undefined): Promise<{ status: "active"; activatedAt: string; sessionId: string }> {
     const session = await this.findSession(token);
     const result = await this.db.assessmentResult.findUnique({ where: { sessionId: session.id }, select: { id: true } });

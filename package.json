@@ -22,6 +22,7 @@
     "db:migrate:cloud": "node --env-file=.env.migration.local --experimental-strip-types scripts/migrate-cloud-schema.ts",
     "db:migrate:cloud:funnel": "node --env-file=.env.migration.local --experimental-strip-types scripts/apply-cloud-migration.ts",
     "test": "node --experimental-strip-types tests/run.ts",
+    "test:e2e": "playwright test",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
@@ -33,6 +34,7 @@
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.3",
     "@electric-sql/pglite-socket": "^0.3.4",
+    "@playwright/test": "^1.66.1",
     "@prisma/adapter-pg": "^6.19.3",
     "@types/node": "^24.19.5",
     "@types/pg": "^8.23.1",

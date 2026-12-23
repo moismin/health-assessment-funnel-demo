@@ -84,7 +84,7 @@ offer_exposures 保存展示时的周期、币种、原价、折扣、折后价�
 - BetterMe 的配置驱动 49 页问卷、CMS 文案/图片资源、raw/normalized 双层答案和条件分支；
 - 真实支付宝/微信 SDK、验签、异步回调、退款/取消和支付失败重试；
 - 真实邮件服务、通知队列、下载页、premium pack、upsell 和配件电商；
-- 公网 cookie smoke test，以及 Playwright 浏览器自动化；
+- 公网 cookie smoke test（Playwright 浏览器自动化已由 `npm run test:e2e` 覆盖）；
 - BMI/热量算法的医学或营养专业审核。
 
 这些未完成项不会被写成“已接入”或“已验证”；面试演示可以用当前模拟链路证明状态设计和权限边界。
