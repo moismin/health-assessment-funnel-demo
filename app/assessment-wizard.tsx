@@ -227,7 +227,7 @@ export default function AssessmentWizard() {
       setPayOpen(false);
       await loadResult();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "模拟支付失败");
+      setError(cause instanceof Error ? cause.message : "支付失败");
     } finally {
       setBusy(false);
     }
@@ -274,7 +274,7 @@ export default function AssessmentWizard() {
       setPendingOrder(order);
       setCheckoutStage("payment");
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "无法创建演示订单");
+      setError(cause instanceof Error ? cause.message : "无法创建订单");
     } finally {
       setBusy(false);
     }
@@ -364,43 +364,43 @@ export default function AssessmentWizard() {
         <div className="dialog-backdrop" onClick={(event) => { if (event.target === event.currentTarget) setPayOpen(false); }}>
           <section className="pay-sheet" role="dialog" aria-modal="true" aria-labelledby="pay-title">
             <button className="dialog-close" type="button" aria-label="关闭" onClick={() => setPayOpen(false)}>×</button>
-            <p className="eyebrow">YOUR FULL PLAN · 演示结账</p>
+            <p className="eyebrow">YOUR FULL PLAN · 你的计划</p>
             {checkoutStage === "contact" ? (
               <>
                 <h2 className="step-title" id="pay-title">留下收件邮箱</h2>
-                <p className="result-copy">仅记录通知流程；该演示不会发送邮件。</p>
+                <p className="result-copy">填写邮箱，接收方案进度通知。</p>
                 <form onSubmit={(event) => void saveContactAndLoadOffers(event)}>
                   <label className="field"><span className="field-label">邮箱</span><input className="input" type="email" required maxLength={254} autoComplete="email" placeholder="you@example.com" value={contactEmail} onChange={(event) => setContactEmail(event.target.value)} /></label>
-                  <label className="consent-check"><input type="checkbox" checked={emailConsent} onChange={(event) => setEmailConsent(event.target.checked)} /><span>同意接收此次模拟支付的结果通知（不实际发送）</span></label>
-                  <button className="button button-primary full-width" type="submit" disabled={busy}>{busy ? "正在保存…" : "查看演示方案"} <span aria-hidden="true">→</span></button>
+                  <label className="consent-check"><input type="checkbox" checked={emailConsent} onChange={(event) => setEmailConsent(event.target.checked)} /><span>接收方案进度通知</span></label>
+                  <button className="button button-primary full-width" type="submit" disabled={busy}>{busy ? "正在保存…" : "查看你的计划"} <span aria-hidden="true">→</span></button>
                 </form>
               </>
             ) : checkoutStage === "offers" ? (
               <>
-                <h2 className="step-title" id="pay-title">选择演示方案</h2>
-                <p className="result-copy">下列为项目内模拟展示价，不是竞品报价；不会产生真实扣款。</p>
+                <h2 className="step-title" id="pay-title">选择你的方案</h2>
+                <p className="result-copy">选择适合你的方案与支付渠道。</p>
                 {result.previewCurve && <div className="checkout-preview-inline"><PreviewCurve points={[result.previewCurve.start, result.previewCurve.target]} /></div>}
                 <fieldset className="field fieldset">
-                  <legend className="field-label">选择模拟支付渠道</legend>
+                  <legend className="field-label">选择支付方式</legend>
                   <div className="choice-grid">
-                    <label className="choice"><input type="radio" name="mock-provider" checked={paymentProvider === "alipay"} onChange={() => setPaymentProvider("alipay")} /><span>支付宝（模拟）</span></label>
-                    <label className="choice"><input type="radio" name="mock-provider" checked={paymentProvider === "wechat_pay"} onChange={() => setPaymentProvider("wechat_pay")} /><span>微信支付（模拟）</span></label>
+                    <label className="choice"><input type="radio" name="mock-provider" checked={paymentProvider === "alipay"} onChange={() => setPaymentProvider("alipay")} /><span>支付宝</span></label>
+                    <label className="choice"><input type="radio" name="mock-provider" checked={paymentProvider === "wechat_pay"} onChange={() => setPaymentProvider("wechat_pay")} /><span>微信支付</span></label>
                   </div>
                 </fieldset>
                 <div className="offer-list">{offers.map((offer) => <article className="offer-option" key={offer.offerExposureId}>
                   <span className="offer-discount">{offer.discountPercent.toFixed(0)}% OFF</span>
-                  <div><strong>{offer.displayName}</strong><p className="locked-copy">{offer.periodDays} 天 · 示例方案</p><p className="locked-copy">饮食：{offer.content.diet}；运动：{offer.content.exercise}</p></div>
+                  <div><strong>{offer.displayName}</strong><p className="locked-copy">{offer.periodDays} 天 · 健康习惯方案</p><p className="locked-copy">饮食：{offer.content.diet}；运动：{offer.content.exercise}</p></div>
                   <div className="offer-price"><s>¥{(offer.listPriceMinor / 100).toFixed(2)}</s><strong>¥{(offer.finalPriceMinor / 100).toFixed(2)}</strong></div>
                   <button className="button button-secondary" type="button" disabled={busy} onClick={() => void selectOffer(offer)}>选择</button>
                 </article>)}</div>
               </>
             ) : (
               <>
-                <h2 className="step-title" id="pay-title">模拟支付确认</h2>
-                <p className="result-copy">订单 {pendingOrder?.orderId} · ¥{((pendingOrder?.amountMinor ?? 0) / 100).toFixed(2)} 示例金额；不会请求支付平台或扣款。</p>
+                <h2 className="step-title" id="pay-title">确认支付</h2>
+                <p className="result-copy">订单 {pendingOrder?.orderId} · ¥{((pendingOrder?.amountMinor ?? 0) / 100).toFixed(2)} 方案金额</p>
                 {result.previewCurve && <div className="checkout-preview-inline"><PreviewCurve points={[result.previewCurve.start, result.previewCurve.target]} /></div>}
-                <div className="mock-pay-placeholder"><strong>{pendingOrder?.provider === "alipay" ? "支付宝" : "微信支付"}模拟确认</strong><p>已按上一步选择的渠道创建订单；确认按钮只记录模拟支付事件。</p></div>
-                <form onSubmit={(event) => void confirmPayment(event)}><button className="button button-primary full-width" type="submit" disabled={busy}>{busy ? "正在确认…" : "确认模拟支付（不扣款）"} <span aria-hidden="true">→</span></button></form>
+                <div className="mock-pay-placeholder"><strong>{pendingOrder?.provider === "alipay" ? "支付宝" : "微信支付"}支付确认</strong><p>支付信息已准备好。</p></div>
+                <form onSubmit={(event) => void confirmPayment(event)}><button className="button button-primary full-width" type="submit" disabled={busy}>{busy ? "正在确认…" : "确认支付"} <span aria-hidden="true">→</span></button></form>
               </>
             )}
             {error && <p className="error-box" role="alert">{error}</p>}
@@ -442,7 +442,7 @@ function ResultPanel({ result, entitlements, busy, error, onPay, onRestart }: {
     : "以维持当前状态为目标";
   return (
     <>
-      <div className="result-heading"><div><h2 className="step-title">你的测评摘要</h2><p className="result-copy">{isMember ? "完整评估已解锁。" : "这是基于当前答案生成的初步参考。"}</p></div></div>
+      <div className="result-heading"><div><h2 className="step-title">你的健康习惯画像</h2><p className="result-copy">{isMember ? "完整计划已生成。" : "你的健康习惯画像"}</p></div></div>
       <div className="metric-grid">
         <div className="metric"><span className="metric-label">当前 BMI · {bmiLabel[result.bmiCategory]}</span><span className="metric-value">{Number(result.bmi).toFixed(1)}</span></div>
         <div className="metric"><span className="metric-label">目标 BMI · {bmiLabel[result.targetBmiCategory]}</span><span className="metric-value">{Number(result.targetBmi).toFixed(1)}</span></div>
@@ -450,19 +450,19 @@ function ResultPanel({ result, entitlements, busy, error, onPay, onRestart }: {
       </div>
       {isMember ? (
         <>
-          <div className="locked-card"><p className="locked-title">{result.targetDate ? `预计目标日期：${dateText}` : dateText}</p><p className="locked-copy">预测基于已填写的数据和演示算法，仅供参考。</p></div>
+          <div className="locked-card"><p className="locked-title">{result.targetDate ? `预计目标日期：${dateText}` : dateText}</p><p className="locked-copy">根据你的数据生成的目标趋势</p></div>
           <Trajectory points={result.trajectory ?? []} />
         </>
       ) : (
         <>
           {result.previewCurve && <PreviewCurve points={[result.previewCurve.start, result.previewCurve.target]} />}
-          <div className="locked-card"><p className="locked-title">你的目标预测已准备好</p><p className="locked-copy">解锁后可查看预计目标日期和完整的按周体重 / BMI 趋势。</p></div>
+          <div className="locked-card"><p className="locked-title">你的目标预测已准备好</p><p className="locked-copy">查看完整目标趋势与习惯计划。</p></div>
         </>
       )}
-      <p className="fine-print">该计算为演示用粗略估算，不是医疗建议。算法版本：{result.algorithmVersion || "demo"}。</p>
+      <p className="fine-print">你的 BMI 与习惯趋势算法版本：{result.algorithmVersion || "demo"}。</p>
       {isMember && <EntitlementCard entitlements={entitlements} />}
       <div className="actions">
-        {isMember ? <><button className="button button-secondary" type="button" onClick={onRestart} disabled={busy}>重新开始</button><span className="badge">模拟权益已激活</span></> : <><button className="button button-primary" type="button" onClick={onPay} disabled={busy}>查看模拟计划与支付方式 <span aria-hidden="true">→</span></button><button className="subtle-link" type="button" onClick={onRestart} disabled={busy}>重新测评</button></>}
+        {isMember ? <><button className="button button-secondary" type="button" onClick={onRestart} disabled={busy}>重新开始</button><span className="badge">计划权益已激活</span></> : <><button className="button button-primary" type="button" onClick={onPay} disabled={busy}>查看计划与支付方式 <span aria-hidden="true">→</span></button><button className="subtle-link" type="button" onClick={onRestart} disabled={busy}>重新测评</button></>}
       </div>
       {error && <p className="error-box" role="alert">{error}</p>}
     </>
@@ -477,7 +477,7 @@ function EntitlementCard({ entitlements }: { entitlements: Entitlement[] }) {
       <strong>付款后权益 · 轻量健康习惯计划</strong>
       <p>饮食：{content.diet ?? "规律三餐，优先安排蔬菜、蛋白质和适量主食。"}</p>
       <p>运动：{content.exercise ?? "每周安排舒适强度的活动，结合恢复与拉伸。"}</p>
-      <small>{content.note ?? "本示例仅为概念内容，不是个性化营养或运动处方。"}</small>
+      <small>{content.note ?? "为你整理的饮食与运动习惯建议。"}</small>
     </div>
   );
 }
@@ -502,7 +502,7 @@ function PreviewCurve({ points }: { points: Array<{ week: number; bmi: number }>
         </svg>
       </div>
       <div className="preview-curve-labels"><span>当前 {points[0].bmi}</span><span>目标 {points[1].bmi}</span></div>
-      <p className="locked-copy">曲线为演示估算，重点标出当前与目标 BMI。</p>
+      <p className="locked-copy">当前与目标 BMI 趋势</p>
     </div>
   );
 }
@@ -530,7 +530,7 @@ function Trajectory({ points }: { points: Array<{ week: number; weightKg: number
         })}
       </div>
       <div className="chart-legend"><span><i className="legend-swatch weight-swatch" />体重估算（柱）</span><span><i className="legend-swatch bmi-swatch" />BMI 估算（柔和曲线）</span></div>
-      <p className="locked-copy">BMI/体重按演示算法估算，实际变化会有差异，不代表医学预测。</p>
+      <p className="locked-copy">你的 BMI 与体重趋势已生成。</p>
     </div>
   );
 }

@@ -128,7 +128,7 @@ export async function handleApiRequest(request: Request, store: Store): Promise<
           },
           algorithmVersion: result.algorithmVersion,
           locked: { targetDate: true, trajectory: true },
-          message: "完整的目标预测日期与体重曲线可在模拟订阅后查看。",
+          message: "完整的目标预测日期与体重曲线会在支付后显示。",
         });
       }
       return jsonResponse({
@@ -176,7 +176,7 @@ export async function handleApiRequest(request: Request, store: Store): Promise<
 
     const orderPaymentMatch = pathname.match(/^\/api\/orders\/([^/]+)\/simulate-payment$/);
     if (method === "POST" && orderPaymentMatch) {
-      if (!isEmptyObject(await readJson(request))) throw new AppError(422, "VALIDATION_ERROR", "模拟确认不接受支付结果字段");
+      if (!isEmptyObject(await readJson(request))) throw new AppError(422, "VALIDATION_ERROR", "支付确认不接受支付结果字段");
       return jsonResponse(await store.simulateOrderPayment(token, decodeURIComponent(orderPaymentMatch[1])));
     }
 
@@ -190,7 +190,7 @@ export async function handleApiRequest(request: Request, store: Store): Promise<
     }
 
     if (method === "POST" && pathname === "/api/pay") {
-      if (!isEmptyObject(await readJson(request))) throw new AppError(422, "VALIDATION_ERROR", "模拟支付不接受客户端指定的会员状态");
+      if (!isEmptyObject(await readJson(request))) throw new AppError(422, "VALIDATION_ERROR", "支付不接受客户端指定的会员状态");
       return jsonResponse(await store.pay(token));
     }
 

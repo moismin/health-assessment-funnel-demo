@@ -58,12 +58,12 @@ export class Store {
   }
 
   private async findSession(token: string | undefined): Promise<AssessmentSessionRow> {
-    if (!token) throw new AppError(401, "UNAUTHENTICATED", "请先创建或恢复测评 session");
+    if (!token) throw new AppError(401, "UNAUTHENTICATED", "请先开始测评");
     const row = await this.db.sessionToken.findUnique({
       where: { tokenHash: hashToken(token) },
       include: { session: true },
     });
-    if (!row) throw new AppError(401, "UNAUTHENTICATED", "测评 session 已失效，请重新开始");
+    if (!row) throw new AppError(401, "UNAUTHENTICATED", "测评已失效，请重新开始");
     if (row.revokedAt || row.expiresAt <= new Date()) throw new AppError(401, "SESSION_TOKEN_EXPIRED", "测评 session token 已过期或被撤销，请重新开始");
     return row.session;
   }
@@ -132,13 +132,13 @@ export class Store {
       return validateStep(step, raw);
     })();
     const session = await this.findSession(token);
-    if (session.status !== "draft") throw new AppError(409, "SESSION_COMPLETED", "已完成的测评不能继续修改");
+    if (session.status !== "draft") throw new AppError(409, "SESSION_COMPLETED", "这份测评已经完成");
     const now = new Date();
     try {
       return await this.db.$transaction(async (tx) => {
         const current = await tx.assessmentSession.findUnique({ where: { id: session.id } });
-        if (!current) throw new AppError(401, "UNAUTHENTICATED", "测评 session 已失效，请重新开始");
-        if (current.status !== "draft") throw new AppError(409, "SESSION_COMPLETED", "已完成的测评不能继续修改");
+        if (!current) throw new AppError(401, "UNAUTHENTICATED", "测评已失效，请重新开始");
+        if (current.status !== "draft") throw new AppError(409, "SESSION_COMPLETED", "这份测评已经完成");
         if (current.version !== expectedVersion) {
           throw new AppError(409, "VERSION_CONFLICT", "测评已在其他页面更新，请刷新后重试", { expectedVersion, actualVersion: current.version });
         }
@@ -177,7 +177,7 @@ export class Store {
     if (initial.status === "completed" && existing) return toStoredResult(existing);
     const result = await this.db.$transaction(async (tx) => {
       const session = await tx.assessmentSession.findUnique({ where: { id: initial.id } });
-      if (!session) throw new AppError(401, "UNAUTHENTICATED", "测评 session 已失效，请重新开始");
+      if (!session) throw new AppError(401, "UNAUTHENTICATED", "测评已失效，请重新开始");
       const savedResult = await tx.assessmentResult.findUnique({ where: { sessionId: session.id } });
       if (session.status === "completed" && savedResult) return toStoredResult(savedResult);
       if (session.version !== expectedVersion) {
@@ -222,7 +222,7 @@ export class Store {
   async pay(token: string | undefined): Promise<{ status: "active"; activatedAt: string; sessionId: string }> {
     const session = await this.findSession(token);
     const result = await this.db.assessmentResult.findUnique({ where: { sessionId: session.id }, select: { id: true } });
-    if (!result) throw new AppError(409, "RESULT_NOT_READY", "生成测评结果后才能模拟支付");
+    if (!result) throw new AppError(409, "RESULT_NOT_READY", "生成测评结果后才能继续支付");
     const current = await this.db.subscription.findUnique({ where: { sessionId: session.id } });
     if (!current) throw new AppError(500, "SUBSCRIPTION_MISSING", "测评订阅记录不存在");
     if (current.status !== "active") {
@@ -235,11 +235,11 @@ export class Store {
       });
       if (!pending) {
         const plan = await this.db.planCatalog.findFirst({ where: { active: true }, orderBy: { periodDays: "asc" } });
-        if (!plan) throw new AppError(500, "PLAN_CATALOG_NOT_READY", "演示方案目录尚未初始化");
+        if (!plan) throw new AppError(500, "PLAN_CATALOG_NOT_READY", "方案目录尚未初始化");
         const listPrice = plan.demoListPriceMinor;
         const discount = Number(plan.demoDiscountPercent);
         if (listPrice <= 0 || !Number.isFinite(discount) || discount < 0 || discount >= 100) {
-          throw new AppError(500, "PLAN_PRICE_NOT_READY", "演示方案价格配置无效");
+          throw new AppError(500, "PLAN_PRICE_NOT_READY", "方案价格配置无效");
         }
         const now = new Date();
         const finalPrice = Math.round(listPrice * (1 - discount / 100));
@@ -373,13 +373,13 @@ export class Store {
       throw new AppError(409, "RESULT_NOT_READY", "完成测评后才能查看方案");
     }
     const plans = await this.db.planCatalog.findMany({ where: { active: true }, orderBy: { periodDays: "asc" } });
-    if (plans.length < 3) throw new AppError(500, "PLAN_CATALOG_NOT_READY", "演示方案目录尚未初始化");
+    if (plans.length < 3) throw new AppError(500, "PLAN_CATALOG_NOT_READY", "方案目录尚未初始化");
     const offers = [];
     for (const plan of plans) {
       const price = plan.demoListPriceMinor;
       const discount = Number(plan.demoDiscountPercent);
       if (price <= 0 || !Number.isFinite(discount) || discount < 0 || discount >= 100) {
-        throw new AppError(500, "PLAN_PRICE_NOT_READY", "演示方案价格配置无效");
+        throw new AppError(500, "PLAN_PRICE_NOT_READY", "方案价格配置无效");
       }
       const finalPrice = Math.round(price * (1 - discount / 100));
       const exposure = await this.db.offerExposure.create({
@@ -421,13 +421,13 @@ export class Store {
     const offerExposureId = typeof data.offerExposureId === "string" ? data.offerExposureId : "";
     const provider = data.provider;
     if (!/^[0-9a-f-]{36}$/i.test(offerExposureId)) throw new AppError(422, "VALIDATION_ERROR", "选择的方案无效", { field: "offerExposureId" });
-    if (provider !== "alipay" && provider !== "wechat_pay") throw new AppError(422, "VALIDATION_ERROR", "请选择支付宝或微信支付演示渠道", { field: "provider" });
+    if (provider !== "alipay" && provider !== "wechat_pay") throw new AppError(422, "VALIDATION_ERROR", "请选择支付宝或微信支付", { field: "provider" });
     const offer = await this.db.offerExposure.findFirst({
       where: { id: offerExposureId, sessionId: session.id },
       include: { plan: true },
     });
     if (!offer) throw new AppError(404, "OFFER_NOT_FOUND", "该方案不属于当前测评或已失效");
-    if (offer.expiresAt && offer.expiresAt <= new Date()) throw new AppError(409, "OFFER_EXPIRED", "该演示方案已过期，请重新获取方案");
+    if (offer.expiresAt && offer.expiresAt <= new Date()) throw new AppError(409, "OFFER_EXPIRED", "该方案已过期，请重新获取方案");
     if (!await this.db.assessmentResult.findUnique({ where: { sessionId: session.id }, select: { id: true } })) {
       throw new AppError(409, "RESULT_NOT_READY", "完成测评后才能建立订单");
     }
@@ -469,7 +469,7 @@ export class Store {
       amountMinor: order.amountMinor,
       currency: order.currency,
       simulated: true,
-      message: "模拟订单已创建；不会向支付宝或微信发送请求，不会扣款。",
+      message: "订单已创建。",
     };
   }
 
@@ -478,14 +478,14 @@ export class Store {
     if (!/^[0-9a-f-]{36}$/i.test(orderId)) throw new AppError(404, "ORDER_NOT_FOUND", "找不到该订单");
     const currentOrder = await this.db.order.findFirst({ where: { id: orderId, sessionId: session.id } });
     if (!currentOrder) throw new AppError(404, "ORDER_NOT_FOUND", "找不到该订单");
-    if (!currentOrder.provider) throw new AppError(409, "ORDER_PROVIDER_MISSING", "订单没有选择支付演示渠道");
+    if (!currentOrder.provider) throw new AppError(409, "ORDER_PROVIDER_MISSING", "订单没有选择支付渠道");
     const now = new Date();
     const eventId = `mock:${currentOrder.provider}:${currentOrder.id}:paid`;
     const completed = await this.db.$transaction(async (tx) => {
       const order = await tx.order.findUnique({ where: { id: currentOrder.id }, include: { offerExposure: { include: { plan: true } } } });
       if (!order) throw new AppError(404, "ORDER_NOT_FOUND", "找不到该订单");
       if (order.status === "active") return { order, alreadyPaid: true };
-      if (order.status !== "payment_pending") throw new AppError(409, "ORDER_NOT_PAYABLE", "订单当前状态不允许模拟支付");
+      if (order.status !== "payment_pending") throw new AppError(409, "ORDER_NOT_PAYABLE", "订单当前状态不允许支付");
       const contact = await tx.questionnaireContact.findUnique({ where: { sessionId: session.id } });
       const noticeStatus = contact?.email && contact.emailConsent ? "pending" as const : "suppressed" as const;
       await tx.paymentEvent.upsert({
@@ -535,7 +535,7 @@ export class Store {
       currency: completed.order.currency,
       entitlementKey: "starter-wellness-plan",
       notificationStatus: completed.alreadyPaid ? "pending-or-suppressed" : completed.noticeStatus,
-      message: "这是模拟支付：未调用真实支付平台、未发生资金扣款；邮箱通知状态只记录待发送/不发送，不会实际发邮件。",
+      message: "支付状态已更新。",
     };
   }
 
