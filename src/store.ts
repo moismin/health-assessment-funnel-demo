@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma, PrismaClient, type AssessmentResult as AssessmentResultRow, type AssessmentSession as AssessmentSessionRow, type ConsentStatus, type PaymentProvider } from "@prisma/client";
-import { AppError, calculateAssessment, validateAssessment, validateStep, type AssessmentInput, type AssessmentResult } from "./domain.ts";
+import { AppError, calculateAssessment, validateAssessment, validatePartialStep, validateStep, type AssessmentInput, type AssessmentResult } from "./domain.ts";
 
 type StoredResult = AssessmentResult & { createdAt: string };
+const SESSION_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 
 function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
@@ -43,12 +44,13 @@ export class Store {
     const sessionId = randomUUID();
     const token = randomUUID() + randomUUID().replaceAll("-", "");
     const now = timestamp();
+    const expiresAt = new Date(Date.parse(now) + SESSION_TOKEN_TTL_MS);
     const session = await this.db.$transaction(async (tx) => {
       const user = await tx.user.create({ data: {} });
       const created = await tx.assessmentSession.create({
         data: { id: sessionId, userId: user.id, questionnaireVersion: "v2", updatedAt: new Date(now) },
       });
-      await tx.sessionToken.create({ data: { tokenHash: hashToken(token), sessionId: created.id } });
+      await tx.sessionToken.create({ data: { tokenHash: hashToken(token), sessionId: created.id, expiresAt } });
       await tx.subscription.create({ data: { sessionId: created.id, updatedAt: new Date(now) } });
       return created;
     });
@@ -62,7 +64,25 @@ export class Store {
       include: { session: true },
     });
     if (!row) throw new AppError(401, "UNAUTHENTICATED", "测评 session 已失效，请重新开始");
+    if (row.revokedAt || row.expiresAt <= new Date()) throw new AppError(401, "SESSION_TOKEN_EXPIRED", "测评 session token 已过期或被撤销，请重新开始");
     return row.session;
+  }
+
+  async rotateSessionToken(token: string | undefined): Promise<{ token: string; expiresAt: string }> {
+    const session = await this.findSession(token);
+    const nextToken = randomUUID() + randomUUID().replaceAll("-", "");
+    const expiresAt = new Date(Date.now() + SESSION_TOKEN_TTL_MS);
+    await this.db.$transaction(async (tx) => {
+      await tx.sessionToken.updateMany({ where: { sessionId: session.id, revokedAt: null }, data: { revokedAt: new Date() } });
+      await tx.sessionToken.create({ data: { tokenHash: hashToken(nextToken), sessionId: session.id, expiresAt } });
+    });
+    return { token: nextToken, expiresAt: expiresAt.toISOString() };
+  }
+
+  async revokeSessionToken(token: string | undefined): Promise<{ revoked: true }> {
+    const session = await this.findSession(token);
+    await this.db.sessionToken.updateMany({ where: { sessionId: session.id, revokedAt: null }, data: { revokedAt: new Date() } });
+    return { revoked: true };
   }
 
   async getCurrent(token: string | undefined): Promise<Record<string, unknown>> {
@@ -103,7 +123,14 @@ export class Store {
   }
 
   async saveStep(token: string | undefined, step: string, raw: unknown, expectedVersion: number): Promise<Record<string, unknown>> {
-    const data = validateStep(step, raw);
+    const incoming = (() => {
+      if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+        const fieldCount = Object.keys(raw).length;
+        const expectedCount = step === "profile" ? 5 : step === "body" ? 4 : 1;
+        return fieldCount === expectedCount ? validateStep(step, raw) : validatePartialStep(step, raw);
+      }
+      return validateStep(step, raw);
+    })();
     const session = await this.findSession(token);
     if (session.status !== "draft") throw new AppError(409, "SESSION_COMPLETED", "已完成的测评不能继续修改");
     const now = new Date();
@@ -116,6 +143,18 @@ export class Store {
           throw new AppError(409, "VERSION_CONFLICT", "测评已在其他页面更新，请刷新后重试", { expectedVersion, actualVersion: current.version });
         }
         const nextVersion = current.version + 1;
+        const existing = await tx.assessmentAnswer.findUnique({
+          where: { sessionId_stepKey: { sessionId: current.id, stepKey: step as "profile" | "body" | "activity" } },
+          select: { data: true },
+        });
+        const previous = existing?.data && typeof existing.data === "object" && !Array.isArray(existing.data)
+          ? existing.data as Record<string, unknown>
+          : {};
+        const merged = { ...previous, ...incoming };
+        const expectedCount = step === "profile" ? 5 : step === "body" ? 4 : 1;
+        const data = Object.keys(merged).length === expectedCount
+          ? validateStep(step, merged)
+          : validatePartialStep(step, merged);
         await tx.assessmentAnswer.upsert({
           where: { sessionId_stepKey: { sessionId: current.id, stepKey: step as "profile" | "body" | "activity" } },
           create: { sessionId: current.id, stepKey: step as "profile" | "body" | "activity", data: data as unknown as Prisma.InputJsonValue, version: nextVersion, updatedAt: now },

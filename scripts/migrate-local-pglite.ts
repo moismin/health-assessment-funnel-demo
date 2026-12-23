@@ -332,6 +332,7 @@ async function importRows(client: PrismaClient, data: DataSet, recovery: Array<{
         tokenHash: hashToken(token),
         sessionId,
         createdAt: asDate(row.created_at, "session_tokens.created_at"),
+        expiresAt: new Date(asDate(row.created_at, "session_tokens.created_at").getTime() + 24 * 60 * 60 * 1000),
       };
     }) });
     console.log(`session_tokens imported: ${data.tokens.length}`);

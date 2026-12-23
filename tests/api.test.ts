@@ -33,6 +33,7 @@ before(async () => {
     await localDatabase.waitReady;
     await localDatabase.exec(readFileSync(new URL("../prisma/migrations/20261221120000_init/migration.sql", import.meta.url), "utf8"));
     await localDatabase.exec(readFileSync(new URL("../prisma/migrations/20261222010000_funnel_checkout_foundation/migration.sql", import.meta.url), "utf8"));
+    await localDatabase.exec(readFileSync(new URL("../prisma/migrations/20261223010000_session_token_lifecycle_and_discount/migration.sql", import.meta.url), "utf8"));
     pgPort = await getFreeTcpPort();
     pgServer = new PGLiteSocketServer({ db: localDatabase, port: pgPort, host: "127.0.0.1", maxConnections: 10 });
     await pgServer.start();
@@ -133,6 +134,32 @@ test("creates a session and restores step answers after a subsequent read", asyn
   assert.equal(current.response.status, 200);
   assert.deepEqual(current.data.answers.profile, profileAnswer);
   assert.deepEqual(current.data.completedSteps, ["profile"]);
+});
+
+test("rotates and revokes session tokens", async () => {
+  await createSession();
+  const originalCookie = cookie;
+  const rotated = await request("/api/sessions/current/token/rotate", { method: "POST" });
+  assert.equal(rotated.response.status, 200);
+  assert.equal(typeof rotated.data.expiresAt, "string");
+  const rotatedCookie = cookie;
+  assert.notEqual(rotatedCookie, originalCookie);
+  const oldTokenRead = await request("/api/sessions/current", { headers: { Cookie: originalCookie } });
+  assert.equal(oldTokenRead.response.status, 401);
+  const current = await request("/api/sessions/current");
+  assert.equal(current.response.status, 200);
+  const revoked = await request("/api/sessions/current/token/revoke", { method: "POST" });
+  assert.equal(revoked.response.status, 200);
+  const afterRevoke = await request("/api/sessions/current", { headers: { Cookie: rotatedCookie } });
+  assert.equal(afterRevoke.response.status, 401);
+});
+
+test("rejects a token that is past its one-day expiry", async () => {
+  await createSession();
+  await executeSql("UPDATE session_tokens SET expires_at = now() - interval '1 minute'");
+  const expired = await request("/api/sessions/current");
+  assert.equal(expired.response.status, 401);
+  assert.equal(expired.data.error.code, "SESSION_TOKEN_EXPIRED");
 });
 
 test("allows out-of-order upserts and rejects stale concurrent versions", async () => {
@@ -360,7 +387,7 @@ test("applies the PostgreSQL migration with expected tables, keys and checks", a
 
   const indexes = await queryRows<{ indexname: string }>(`SELECT indexname FROM pg_indexes
     WHERE schemaname = 'public' AND indexname IN (
-      'session_tokens_session_id_key', 'assessment_results_session_id_key',
+      'idx_session_tokens_session', 'assessment_results_session_id_key',
       'subscriptions_session_id_key', 'idx_sessions_user_updated', 'idx_answers_session'
     ) ORDER BY indexname`);
   assert.equal(indexes.length, 5);

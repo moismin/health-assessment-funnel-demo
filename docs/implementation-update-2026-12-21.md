@@ -21,7 +21,7 @@
 ## 2026-12-22 Prisma Postgres 云端迁移完成
 
 - 用户在忽略提交的 `.env.migration.local` 配置了截图所示 Development 数据库的 direct 和 pooled URL。只读预检确认目标是 PostgreSQL 17.2、database `postgres`，初始为空，没有业务表。
-- 通过 `npm run db:migrate:cloud` 将项目初始 migration 应用到目标库，再应用 `20261222010000_funnel_checkout_foundation` 扩展 migration；确认初始六张核心表和后续七张漏斗表均已创建，并记录两次 migration 的 SHA-256 checksum 与完成状态。后续只读检查已确认 migration history 的 checksum 与仓库 migration SQL 一致。扩展表使用了本轮演示所需的空结构，未把新增本地测试 session 再次导入云库。
+- 通过 `npm run db:migrate:cloud` 将项目初始 migration 应用到目标库，再应用 `20261222010000_funnel_checkout_foundation` 扩展 migration；确认初始六张核心表和后续七张漏斗表均已创建，并记录三次 migration 的 SHA-256 checksum 与完成状态。后续只读检查已确认 migration history 的 checksum 与仓库 migration SQL 一致。扩展表使用了本轮演示所需的空结构，未把新增本地测试 session 再次导入云库。
 - `npm run db:import-local:cloud` 在单个 PostgreSQL transaction 中导入所有本地数据。执行前在 `data/migration-private/` 留存了压缩源库备份；目标空库 guard 已启用，避免覆盖已有云数据。
 - 本地 PGlite 与云库核验结果一致：3 users、3 assessment sessions、3 tokens、9 answers、3 results、3 subscriptions。除行数外还比较了所有 user/session/answer/result/subscription 字段内容和主要 IDs。session token 为安全起见重新签发；核对了 recovery 文件 token 与云库 SHA-256 hash 对应。
 - `npm run db:verify-local-import:cloud` 可重复进行只读行数、主键、内容和 token hash 对照；`npm run db:check-cloud` 可检查连接、schema 与 migration checksum。两个复核命令均已成功。
@@ -102,7 +102,7 @@
 
 ## 5. Schema 图
 
-`docs/database-schema.md` 现在包含 14 张表的字段级 Mermaid ER 图、主键/外键、复合键、唯一约束、索引和 JSONB/时间类型说明；可对照 `prisma/schema.prisma` 和两次 migration。测试在 PGlite 实例中确认对应表和关键索引已创建。
+`docs/database-schema.md` 现在包含 14 张表的字段级 Mermaid ER 图、主键/外键、复合键、唯一约束、索引和 JSONB/时间类型说明；可对照 `prisma/schema.prisma` 和三次 migration。测试在 PGlite 实例中确认对应表和关键索引已创建。
 
 图的边界：PGlite、CI PostgreSQL 16 与 Prisma Postgres Development 均已执行/核对 migration；仍未做 Vercel 公网 smoke test。
 

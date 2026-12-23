@@ -1,6 +1,6 @@
 # Prisma / PostgreSQL 数据模型
 
-> 状态：字段与关系定义在 `prisma/schema.prisma`，DDL 在 `prisma/migrations/20261221120000_init/migration.sql` 和 `prisma/migrations/20261222010000_funnel_checkout_foundation/migration.sql`。两次 migration 已在 PGlite、CI PostgreSQL 16 和截图所示 Prisma Postgres Development PostgreSQL 17.2 上验证。真实支付仍是模拟流程。
+> 状态：字段与关系定义在 `prisma/schema.prisma`，DDL 在 `prisma/migrations/20261221120000_init/migration.sql` 和 `prisma/migrations/20261222010000_funnel_checkout_foundation/migration.sql`。三次 migration 已在 PGlite、CI PostgreSQL 16 和截图所示 Prisma Postgres Development PostgreSQL 17.2 上验证。真实支付仍是模拟流程。
 
 ## 关系图
 
@@ -163,7 +163,7 @@ erDiagram
 
 - `users`: `id UUID PRIMARY KEY`，`created_at TIMESTAMPTZ NOT NULL`。当前原型一 session 对应一个匿名 user；保留一对多关系以便后续支持同一 user 多次测评。
 - `assessment_sessions`: `id UUID PRIMARY KEY`，`user_id` 外键；`status` 限制为 `draft` / `completed`；`version INTEGER CHECK (version >= 0)` 用于乐观并发控制；记录问卷版本及创建/更新时间。索引 `(user_id, updated_at)`。
-- `session_tokens`: `token_hash CHAR(64) PRIMARY KEY`，`session_id UUID NOT NULL UNIQUE` 外键，避免明文 session token 入库，并保证每个 session 只有一个当前 token。
+- `session_tokens`: `token_hash CHAR(64) PRIMARY KEY`，`session_id UUID NOT NULL` 外键；`expires_at` 固定为创建/轮换后 1 天，`revoked_at` 用于服务端撤销；数据库只保存 token hash，历史 token 可保留以便审计。
 - `assessment_answers`: 复合主键 `(session_id, step_key)`；`step_key` 限定为 `profile` / `body` / `activity`；`data JSONB` 便于按问卷版本演进；`version` 记录最近一次写入版本。相同步骤采用 upsert，而不是插入多条答案。
 - `assessment_results`: `session_id UNIQUE` 保证每个 session 只有一个结果；BMI、目标 BMI 用 `NUMERIC(4,1)`，并保存演示分类、热量、可空目标日期、轨迹/输入快照、算法版本和重算审计字段。
 - `subscriptions`: `session_id UNIQUE` 保证一个 session 对应一条模拟订阅记录；状态限制为 `inactive` / `active`。正式接入支付商时应另加支付事件表和 provider transaction 唯一键，本模拟支付无需伪造这些字段。
@@ -174,7 +174,7 @@ erDiagram
 - `payment_events`: 以 `(provider, provider_event_id)` 唯一，保证相同支付事件幂等；真实接入时应验签，目前 mock event 标记为模拟。
 - `entitlements`: 付款后授予的概念权益（饮食/运动计划）；它与订阅分开，方便后续支持下载、premium pack 或撤销。
 
-所有外键建议在删除匿名 user/session 时级联清理其 token、答案、结果和订阅。生产环境可为 token 增加过期时间字段；当前原型虽设置浏览器 cookie 时效，但数据库 token 尚无独立过期校验。
+所有外键建议在删除匿名 user/session 时级联清理其 token、答案、结果和订阅。token 已有数据库过期时间和撤销时间，接口提供轮换与撤销；生产环境仍可增加定期清理过期 token 的任务。
 
 ## Prisma 映射说明
 

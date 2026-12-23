@@ -88,11 +88,23 @@ async function handle(req: IncomingMessage, res: ServerResponse, store: Store, p
         "HttpOnly",
         "SameSite=Lax",
         "Path=/",
-        "Max-Age=1209600",
+        "Max-Age=86400",
         ...(production ? ["Secure"] : []),
       ].join("; ");
       res.setHeader("Set-Cookie", cookie);
       sendJson(res, 201, { sessionId: created.session.id, status: created.session.status, version: created.session.version });
+      return;
+    }
+    if (req.method === "POST" && pathname === "/api/sessions/current/token/rotate") {
+      const rotated = await store.rotateSessionToken(cookies(req).assessment_session);
+      res.setHeader("Set-Cookie", "assessment_session=" + encodeURIComponent(rotated.token) + "; HttpOnly; SameSite=Lax; Path=/; Max-Age=86400");
+      sendJson(res, 200, { expiresAt: rotated.expiresAt });
+      return;
+    }
+    if (req.method === "POST" && pathname === "/api/sessions/current/token/revoke") {
+      const revoked = await store.revokeSessionToken(cookies(req).assessment_session);
+      res.setHeader("Set-Cookie", "assessment_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0");
+      sendJson(res, 200, revoked);
       return;
     }
 

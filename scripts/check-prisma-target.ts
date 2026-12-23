@@ -33,13 +33,13 @@ try {
   for (const table of tables) console.log(`  ${table.table_name}`);
   const migrationTableExists = tables.some(({ table_name }) => table_name === "_prisma_migrations");
   if (migrationTableExists) {
-    const migrationNames = ["20261221120000_init", "20261222010000_funnel_checkout_foundation"];
+    const migrationNames = ["20261221120000_init", "20261222010000_funnel_checkout_foundation", "20261223010000_session_token_lifecycle_and_discount"];
     const expected = migrationNames.map((migrationName) => ({ migrationName, checksum: createHash("sha256").update(readFileSync(join(process.cwd(), "prisma", "migrations", migrationName, "migration.sql"))).digest("hex") }));
     const history = await prisma.$queryRaw<Array<{ migration_name: string; checksum: string; finished_at: Date | null }>>`
       SELECT checksum::text AS checksum, finished_at
         , migration_name
       FROM "_prisma_migrations"
-      WHERE migration_name IN (${migrationNames[0]}, ${migrationNames[1]})
+      WHERE migration_name IN (${migrationNames[0]}, ${migrationNames[1]}, ${migrationNames[2]})
     `;
     const matching = expected.every((item) => history.some((row) => row.migration_name === item.migrationName && row.checksum === item.checksum && row.finished_at !== null));
     console.log(matching ? "✓ 初始和 funnel foundation migration 名称、checksum、完成状态均已核对。" : "✗ migration history 与本地 migration 文件不匹配，请勿再次导入。");

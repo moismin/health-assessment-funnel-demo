@@ -71,10 +71,26 @@ export async function handleApiRequest(request: Request, store: Store): Promise<
         "HttpOnly",
         "SameSite=Lax",
         "Path=/",
-        "Max-Age=1209600",
+        "Max-Age=86400",
         ...(process.env.NODE_ENV === "production" ? ["Secure"] : []),
       ].join("; ");
       return jsonResponse({ sessionId: created.session.id, status: created.session.status, version: created.session.version }, 201, { "Set-Cookie": cookie });
+    }
+    if (method === "POST" && pathname === "/api/sessions/current/token/rotate") {
+      const rotated = await store.rotateSessionToken(token);
+      const cookieParts = [
+        "assessment_session=" + encodeURIComponent(rotated.token),
+        "HttpOnly",
+        "SameSite=Lax",
+        "Path=/",
+        "Max-Age=86400",
+      ];
+      if (process.env.NODE_ENV === "production") cookieParts.push("Secure");
+      return jsonResponse({ expiresAt: rotated.expiresAt }, 200, { "Set-Cookie": cookieParts.join("; ") });
+    }
+    if (method === "POST" && pathname === "/api/sessions/current/token/revoke") {
+      const revoked = await store.revokeSessionToken(token);
+      return jsonResponse(revoked, 200, { "Set-Cookie": "assessment_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0" });
     }
     if (method === "GET" && pathname === "/api/sessions/current") {
       return jsonResponse(await store.getCurrent(token));

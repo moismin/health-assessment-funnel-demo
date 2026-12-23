@@ -27,7 +27,45 @@ type Offer = { offerExposureId: string; planKey: string; displayName: string; pe
 type Order = { orderId: string; status: string; provider: "alipay" | "wechat_pay"; amountMinor: number; currency: string; simulated: boolean };
 type Entitlement = { key: string; status: string; content?: { diet?: string; exercise?: string; note?: string } };
 
-const STEP_KEYS: StepKey[] = ["profile", "body", "activity"];
+type QuestionKey = "gender" | "ageBand" | "goal" | "currentBuild" | "targetBuild" | "bodyMeasurements" | "weightKg" | "targetWeightKg" | "frequency";
+const QUESTION_KEYS: QuestionKey[] = ["gender", "ageBand", "goal", "currentBuild", "targetBuild", "bodyMeasurements", "weightKg", "targetWeightKg", "frequency"];
+const questionTitles: Record<QuestionKey, string> = {
+  gender: "先从你开始",
+  ageBand: "你的年龄段是？",
+  goal: "你目前最关注什么？",
+  currentBuild: "你觉得自己目前的体型是？",
+  targetBuild: "你希望达到怎样的体型？",
+  bodyMeasurements: "补充两个身体数据",
+  weightKg: "你目前的体重是多少？",
+  targetWeightKg: "你的目标体重是多少？",
+  frequency: "你一周的活动频率如何？",
+};
+function nextQuestionIndex(answers: Session["answers"]): number {
+  const profile = answers.profile ?? {};
+  const body = answers.body ?? {};
+  const activity = answers.activity ?? {};
+  if (!profile.gender) return 0;
+  if (!profile.ageBand) return 1;
+  if (!profile.goal) return 2;
+  if (!profile.currentBuild) return 3;
+  if (!profile.targetBuild) return 4;
+  if (body.age === undefined || body.heightCm === undefined) return 5;
+  if (body.weightKg === undefined) return 6;
+  if (body.targetWeightKg === undefined) return 7;
+  if (!activity.frequency) return 8;
+  return QUESTION_KEYS.length - 1;
+}
+const questionHints: Record<QuestionKey, string> = {
+  gender: "选择后继续，后面的内容会根据你的回答逐步展开。",
+  ageBand: "我们只用它来理解你的测评背景。",
+  goal: "选择最符合你现在想改变的方向。",
+  currentBuild: "凭直觉选择即可，不需要精确测量。",
+  targetBuild: "选择一个让你感觉舒服、可实现的方向。",
+  bodyMeasurements: "年龄和身高会一起保存，用于估算 BMI。",
+  weightKg: "请输入当前体重，支持一位小数。",
+  targetWeightKg: "请输入希望达到的体重，支持一位小数。",
+  frequency: "选择最接近日常一周情况的一项即可。",
+};
 
 class HttpError extends Error {
   status: number;
@@ -47,8 +85,7 @@ async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
 
 export default function AssessmentWizard() {
   const [session, setSession] = useState<Session | null>(null);
-  const [genderChoice, setGenderChoice] = useState<Gender | "">("");
-  const [stepIndex, setStepIndex] = useState(0);
+  const [questionIndex, setQuestionIndex] = useState(0);
   const [result, setResult] = useState<PreviewResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -61,6 +98,7 @@ export default function AssessmentWizard() {
   const [paymentProvider, setPaymentProvider] = useState<"alipay" | "wechat_pay">("alipay");
   const [pendingOrder, setPendingOrder] = useState<Order | null>(null);
   const [entitlements, setEntitlements] = useState<Entitlement[]>([]);
+  const [analyzing, setAnalyzing] = useState(false);
   const booted = useRef(false);
 
   useEffect(() => {
@@ -93,15 +131,11 @@ export default function AssessmentWizard() {
         current = { ...created, answers: {} };
       }
       setSession(current);
-      const savedGender = current.answers?.profile?.gender;
-      if (typeof savedGender === "string" && ["female", "male", "other", "prefer_not_to_say"].includes(savedGender)) {
-        setGenderChoice(savedGender as Gender);
-      }
       if (current.status === "completed") {
         await loadResult();
       } else {
-        const nextIndex = STEP_KEYS.findIndex((key) => !current.answers?.[key]);
-        setStepIndex(nextIndex < 0 ? STEP_KEYS.length - 1 : nextIndex);
+        const nextIndex = nextQuestionIndex(current.answers);
+        setQuestionIndex(nextIndex);
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "暂时无法加载测评");
@@ -116,10 +150,9 @@ export default function AssessmentWizard() {
     try {
       const created = await api<Omit<Session, "answers">>("/api/sessions", { method: "POST", body: "{}" });
       setSession({ ...created, answers: {} });
-      setGenderChoice("");
       setResult(null);
       setEntitlements([]);
-      setStepIndex(0);
+      setQuestionIndex(0);
       setPayOpen(false);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "无法创建新的测评");
@@ -133,45 +166,51 @@ export default function AssessmentWizard() {
     if (!session || busy) return;
     setBusy(true);
     setError("");
-    const key = STEP_KEYS[stepIndex];
+    const question = QUESTION_KEYS[questionIndex];
     const data = new FormData(event.currentTarget);
     let answer: Answer;
-    if (key === "profile") {
+    let step: StepKey;
+    if (["gender", "ageBand", "goal", "currentBuild", "targetBuild"].includes(question)) {
+      const field = question as "gender" | "ageBand" | "goal" | "currentBuild" | "targetBuild";
       answer = {
-        gender: String(data.get("gender")),
-        ageBand: String(data.get("ageBand")),
-        goal: String(data.get("goal")),
-        currentBuild: String(data.get("currentBuild")),
-        targetBuild: String(data.get("targetBuild")),
+        [field]: String(data.get(field)),
       };
-    } else if (key === "body") {
+      step = "profile";
+    } else if (question === "bodyMeasurements") {
       answer = {
         age: Number(data.get("age")),
         heightCm: Number(data.get("heightCm")),
-        weightKg: Number(data.get("weightKg")),
-        targetWeightKg: Number(data.get("targetWeightKg")),
       };
+      step = "body";
+    } else if (question === "weightKg" || question === "targetWeightKg") {
+      answer = { [question]: Number(data.get(question)) };
+      step = "body";
     } else {
       answer = { frequency: String(data.get("frequency")) };
+      step = "activity";
     }
 
     try {
-      const saved = await api<{ version: number }>(`/api/sessions/current/steps/${key}`, {
+      const saved = await api<{ version: number }>(`/api/sessions/current/steps/${step}`, {
         method: "PUT",
         body: JSON.stringify({ version: session.version, data: answer }),
       });
-      const nextSession = { ...session, version: saved.version, answers: { ...session.answers, [key]: answer } };
+      const nextSession = { ...session, version: saved.version, answers: { ...session.answers, [step]: { ...(session.answers[step] ?? {}), ...answer } } };
       setSession(nextSession);
-      if (stepIndex < STEP_KEYS.length - 1) {
-        setStepIndex(stepIndex + 1);
+      if (questionIndex < QUESTION_KEYS.length - 1) {
+        setQuestionIndex(questionIndex + 1);
       } else {
+        setAnalyzing(true);
         await api("/api/sessions/current/complete", {
           method: "POST",
           body: JSON.stringify({ version: nextSession.version }),
         });
+        await new Promise((resolve) => window.setTimeout(resolve, 1400));
         await loadResult();
+        setAnalyzing(false);
       }
     } catch (cause) {
+      setAnalyzing(false);
       setError(cause instanceof Error ? cause.message : "保存失败，请重试");
     } finally {
       setBusy(false);
@@ -241,7 +280,7 @@ export default function AssessmentWizard() {
     }
   }
 
-  const back = () => { setError(""); setStepIndex((index) => Math.max(0, index - 1)); };
+  const back = () => { setError(""); setQuestionIndex((index) => Math.max(0, index - 1)); };
   const profile = session?.answers.profile ?? {};
   const body = session?.answers.body ?? {};
   const activity = session?.answers.activity ?? {};
@@ -250,68 +289,50 @@ export default function AssessmentWizard() {
     <>
       <section className="card" aria-live="polite">
         <div className="app-panel">
-          {loading ? (
-            <div className="loading"><span className="spinner" />正在恢复你的测评进度…</div>
+          {loading || analyzing ? (
+            <ReportLoader restoring={loading && !analyzing} />
           ) : result ? (
             <ResultPanel result={result} entitlements={entitlements} busy={busy} error={error} onPay={() => void openCheckout()} onRestart={() => void startNewSession()} />
           ) : error && !session ? (
             <div className="error-box">暂时无法加载测评：{error}</div>
           ) : (
             <>
-              <div className="step-meta"><strong>第 {stepIndex + 1} 步</strong><span>共 {STEP_KEYS.length} 步</span></div>
-              <div className="progress-track"><div className="progress-fill" style={{ width: `${((stepIndex + 1) / STEP_KEYS.length) * 100}%` }} /></div>
-              <h2 className="step-title">{["先从你的目标开始", "补充一些身体数据", "说说你的日常活动"][stepIndex]}</h2>
-              <p className="step-hint">{[
-                "这能帮助我们理解你希望关注的方向。",
-                "请输入你目前掌握的数据，数字会按公制单位保存。",
-                "选择最接近日常一周情况的一项即可。",
-              ][stepIndex]}</p>
+              <div className="step-meta"><strong>第 {questionIndex + 1} 步</strong><span>共 {QUESTION_KEYS.length} 步</span></div>
+              <div className="progress-track"><div className="progress-fill" style={{ width: `${((questionIndex + 1) / QUESTION_KEYS.length) * 100}%` }} /></div>
+              <h2 className="step-title">{questionTitles[QUESTION_KEYS[questionIndex]]}</h2>
+              <p className="step-hint">{questionHints[QUESTION_KEYS[questionIndex]]}</p>
               <form onSubmit={(event) => void submitStep(event)}>
-                {stepIndex === 0 ? (
+                {QUESTION_KEYS[questionIndex] === "gender" ? (
                   <>
                     <fieldset className="field fieldset">
                       <legend className="field-label">性别</legend>
                       <div className="choice-grid">
                         {([["female", "女性"], ["male", "男性"], ["other", "其他"], ["prefer_not_to_say", "不愿透露"]] as Array<[Gender, string]>).map(([value, label]) => (
                           <label className="choice" key={value}>
-                            <input required type="radio" name="gender" value={value} defaultChecked={profile.gender === value} onChange={() => setGenderChoice(value)} />
+                            <input required type="radio" name="gender" value={value} defaultChecked={profile.gender === value}  />
                             <span>{label}</span>
                           </label>
                         ))}
                       </div>
                     </fieldset>
-                    <ProfileCharacter gender={genderChoice} />
-                    <label className="field"><span className="field-label">年龄区间</span>
-                      <select className="select" name="ageBand" defaultValue={String(profile.ageBand ?? "")} required>
-                        <option value="" disabled>选择年龄区间</option>
-                        <option value="18_29">18–29 岁</option>
-                        <option value="30_39">30–39 岁</option>
-                        <option value="40_49">40–49 岁</option>
-                        <option value="50_plus">50 岁以上</option>
-                      </select>
-                    </label>
-                    <label className="field">
-                      <span className="field-label">你目前最关注什么？</span>
-                      <select className="select" name="goal" defaultValue={String(profile.goal ?? "")} required>
-                        <option value="" disabled>请选择一个方向</option>
-                        <option value="lose_weight">体重管理 · 减重</option>
-                        <option value="maintain">保持目前状态</option>
-                        <option value="gain_weight">体重管理 · 增重</option>
-                      </select>
-                    </label>
-                    <div className="form-grid">
-                      <label className="field"><span className="field-label">当前体型</span><select className="select" name="currentBuild" defaultValue={String(profile.currentBuild ?? "")} required><option value="" disabled>选择当前体型</option><option value="slim">偏瘦</option><option value="mid_sized">中等</option><option value="plus_sized">偏丰满</option><option value="significantly_overweight">明显偏重</option></select></label>
-                      <label className="field"><span className="field-label">目标体型</span><select className="select" name="targetBuild" defaultValue={String(profile.targetBuild ?? "")} required><option value="" disabled>选择目标体型</option><option value="slim">偏瘦</option><option value="mid_sized">中等</option><option value="plus_sized">偏丰满</option><option value="significantly_overweight">明显偏重</option></select></label>
-                    </div>
-                    <p className="fine-print">体型偏好仅用于问卷画像展示，不影响后续流程分支，也不作为 BMI 计算输入。</p>
                   </>
-                ) : stepIndex === 1 ? (
+                ) : QUESTION_KEYS[questionIndex] === "ageBand" ? (
+                  <label className="field"><span className="field-label">年龄区间</span><select className="select" name="ageBand" defaultValue={String(profile.ageBand ?? "")} required><option value="" disabled>选择年龄区间</option><option value="18_29">18–29 岁</option><option value="30_39">30–39 岁</option><option value="40_49">40–49 岁</option><option value="50_plus">50 岁以上</option></select></label>
+                ) : QUESTION_KEYS[questionIndex] === "goal" ? (
+                  <label className="field"><span className="field-label">你目前最关注什么？</span><select className="select" name="goal" defaultValue={String(profile.goal ?? "")} required><option value="" disabled>请选择一个方向</option><option value="lose_weight">体重管理 · 减重</option><option value="maintain">保持目前状态</option><option value="gain_weight">体重管理 · 增重</option></select></label>
+                ) : QUESTION_KEYS[questionIndex] === "currentBuild" ? (
+                  <label className="field"><span className="field-label">当前体型</span><select className="select" name="currentBuild" defaultValue={String(profile.currentBuild ?? "")} required><option value="" disabled>选择当前体型</option><option value="slim">偏瘦</option><option value="mid_sized">中等</option><option value="plus_sized">偏丰满</option><option value="significantly_overweight">明显偏重</option></select></label>
+                ) : QUESTION_KEYS[questionIndex] === "targetBuild" ? (
+                  <label className="field"><span className="field-label">目标体型</span><select className="select" name="targetBuild" defaultValue={String(profile.targetBuild ?? "")} required><option value="" disabled>选择目标体型</option><option value="slim">偏瘦</option><option value="mid_sized">中等</option><option value="plus_sized">偏丰满</option><option value="significantly_overweight">明显偏重</option></select></label>
+                ) : QUESTION_KEYS[questionIndex] === "bodyMeasurements" ? (
                   <div className="form-grid">
                     <NumberField label="年龄" unit="岁" name="age" min={18} max={100} step={1} placeholder="例如 28" value={body.age} />
                     <NumberField label="身高" unit="cm" name="heightCm" min={120} max={230} step={0.1} placeholder="例如 168" value={body.heightCm} />
-                    <NumberField label="当前体重" unit="kg" name="weightKg" min={30} max={300} step={0.1} placeholder="例如 65" value={body.weightKg} />
-                    <NumberField label="目标体重" unit="kg" name="targetWeightKg" min={30} max={300} step={0.1} placeholder="例如 60" value={body.targetWeightKg} />
                   </div>
+                ) : QUESTION_KEYS[questionIndex] === "weightKg" ? (
+                  <NumberField label="当前体重" unit="kg" name="weightKg" min={30} max={300} step={0.1} placeholder="例如 65" value={body.weightKg} />
+                ) : QUESTION_KEYS[questionIndex] === "targetWeightKg" ? (
+                  <NumberField label="目标体重" unit="kg" name="targetWeightKg" min={30} max={300} step={0.1} placeholder="例如 60" value={body.targetWeightKg} />
                 ) : (
                   <>
                     <label className="field">
@@ -328,9 +349,9 @@ export default function AssessmentWizard() {
                   </>
                 )}
                 <div className="actions">
-                  {stepIndex > 0 ? <button className="button button-secondary" type="button" onClick={back}>上一步</button> : <span />}
+                  {questionIndex > 0 ? <button className="button button-secondary" type="button" onClick={back}>上一步</button> : <span />}
                   <button className="button button-primary" type="submit" disabled={busy}>
-                    {busy ? "正在保存…" : stepIndex === STEP_KEYS.length - 1 ? "生成我的评估" : "继续"}<span aria-hidden="true">→</span>
+                    {busy ? "正在保存…" : questionIndex === QUESTION_KEYS.length - 1 ? "生成我的评估" : "继续"}<span aria-hidden="true">→</span>
                   </button>
                 </div>
                 {error && <p className="error-box" role="alert">{error}</p>}
@@ -358,6 +379,7 @@ export default function AssessmentWizard() {
               <>
                 <h2 className="step-title" id="pay-title">选择演示方案</h2>
                 <p className="result-copy">下列为项目内模拟展示价，不是竞品报价；不会产生真实扣款。</p>
+                {result.previewCurve && <div className="checkout-preview-inline"><PreviewCurve points={[result.previewCurve.start, result.previewCurve.target]} /></div>}
                 <fieldset className="field fieldset">
                   <legend className="field-label">选择模拟支付渠道</legend>
                   <div className="choice-grid">
@@ -366,8 +388,9 @@ export default function AssessmentWizard() {
                   </div>
                 </fieldset>
                 <div className="offer-list">{offers.map((offer) => <article className="offer-option" key={offer.offerExposureId}>
-                  <div><strong>{offer.displayName}</strong><p className="locked-copy">{offer.periodDays} 天 · 示例价（非真实报价）</p><p className="locked-copy">饮食：{offer.content.diet}；运动：{offer.content.exercise}</p></div>
-                  <strong>¥{(offer.finalPriceMinor / 100).toFixed(2)}</strong>
+                  <span className="offer-discount">{offer.discountPercent.toFixed(0)}% OFF</span>
+                  <div><strong>{offer.displayName}</strong><p className="locked-copy">{offer.periodDays} 天 · 示例方案</p><p className="locked-copy">饮食：{offer.content.diet}；运动：{offer.content.exercise}</p></div>
+                  <div className="offer-price"><s>¥{(offer.listPriceMinor / 100).toFixed(2)}</s><strong>¥{(offer.finalPriceMinor / 100).toFixed(2)}</strong></div>
                   <button className="button button-secondary" type="button" disabled={busy} onClick={() => void selectOffer(offer)}>选择</button>
                 </article>)}</div>
               </>
@@ -375,6 +398,7 @@ export default function AssessmentWizard() {
               <>
                 <h2 className="step-title" id="pay-title">模拟支付确认</h2>
                 <p className="result-copy">订单 {pendingOrder?.orderId} · ¥{((pendingOrder?.amountMinor ?? 0) / 100).toFixed(2)} 示例金额；不会请求支付平台或扣款。</p>
+                {result.previewCurve && <div className="checkout-preview-inline"><PreviewCurve points={[result.previewCurve.start, result.previewCurve.target]} /></div>}
                 <div className="mock-pay-placeholder"><strong>{pendingOrder?.provider === "alipay" ? "支付宝" : "微信支付"}模拟确认</strong><p>已按上一步选择的渠道创建订单；确认按钮只记录模拟支付事件。</p></div>
                 <form onSubmit={(event) => void confirmPayment(event)}><button className="button button-primary full-width" type="submit" disabled={busy}>{busy ? "正在确认…" : "确认模拟支付（不扣款）"} <span aria-hidden="true">→</span></button></form>
               </>
@@ -398,26 +422,13 @@ function NumberField({ label, unit, name, min, max, step, placeholder, value }: 
   );
 }
 
-function ProfileCharacter({ gender }: { gender: Gender | "" }) {
-  const label = gender === "female" ? "女性" : gender === "male" ? "男性" : gender ? "中性" : "示意";
-  const top = gender === "female" ? "#d5ad95" : gender === "male" ? "#99b8ab" : "#adbba8";
+function ReportLoader({ restoring }: { restoring: boolean }) {
   return (
-    <div className="profile-character-card">
-      <div className="profile-character-art" role="img" aria-label={`${label}人物插图，仅为界面示意`}>
-        <svg viewBox="0 0 120 130" width="96" height="104" aria-hidden="true">
-          <circle cx="60" cy="62" r="53" fill="#edf3eb" />
-          <path d="M21 104c3-19 14-29 27-32h24c13 3 24 13 27 32" fill="#c6d7c7" />
-          {gender === "female" && <path d="M40 27c4-12 32-14 39 2 6 13 3 34-3 42l-8-16H46l-8 16c-7-11-9-32-5-43" fill="#66514c" />}
-          {gender === "male" && <path d="M42 34c1-15 10-22 20-22 13 0 20 8 20 22l-9-7H51z" fill="#574c47" />}
-          {!gender && <path d="M42 33c2-14 12-19 19-19 11 0 18 7 19 19l-8-6H50z" fill="#71645b" />}
-          <ellipse cx="60" cy="42" rx="17" ry="21" fill="#d7a884" />
-          <path d="M49 45h4m14 0h4" stroke="#473c38" strokeWidth="2" strokeLinecap="round" />
-          <path d="M57 54c2 2 4 2 6 0" stroke="#925f53" strokeWidth="2" strokeLinecap="round" fill="none" />
-          <path d="M45 70h30l8 34H37z" fill={top} />
-          {gender === "female" ? <path d="M44 91h32l11 16H33z" fill="#9c7180" /> : <path d="M48 100h10v16H48zm15 0h10v16H63z" fill="#697d77" />}
-        </svg>
-      </div>
-      <div><strong>{label}人物示意</strong><p>问卷展示分支由所选性别决定；其余画像字段不改变后续题目路径。</p></div>
+    <div className="report-loader" role="status" aria-live="polite">
+      <div className="report-loader-orbit"><span /><span /><span /></div>
+      <h2>{restoring ? "正在恢复你的测评…" : "正在生成你的分析报告…"}</h2>
+      <p>{restoring ? "正在读取已保存的回答" : "我们正在整理你的画像、BMI 变化和目标趋势"}</p>
+      <div className="report-loader-steps"><span>整理回答</span><span>计算趋势</span><span>生成建议</span></div>
     </div>
   );
 }
@@ -477,18 +488,21 @@ function PreviewCurve({ points }: { points: Array<{ week: number; bmi: number }>
   if (points.length !== 2) return null;
   const min = Math.min(...points.map((point) => point.bmi));
   const range = Math.max(1, Math.max(...points.map((point) => point.bmi)) - min);
-  const path = points.map((point, index) => `${index * 260 + 20},${74 - ((point.bmi - min) / range) * 44}`).join(" ");
+  const startY = 74 - ((points[0].bmi - min) / range) * 44;
+  const targetY = 74 - ((points[1].bmi - min) / range) * 44;
+  const curvePoints = [{ x: 20, y: startY }, { x: 92, y: startY - (targetY - startY) * 0.18 }, { x: 178, y: targetY + (startY - targetY) * 0.12 }, { x: 280, y: targetY }];
   return (
     <div className="preview-curve-card">
       <strong>BMI 变化预览</strong>
-      <div className="preview-curve-plot" role="img" aria-label={`当前 BMI ${points[0].bmi}，目标 BMI ${points[1].bmi}`}>
+      <div className="preview-curve-plot" role="img" aria-label={"当前 BMI " + points[0].bmi + "，目标 BMI " + points[1].bmi}>
         <svg viewBox="0 0 300 84" preserveAspectRatio="none" aria-hidden="true">
-          <polyline points={path} fill="none" stroke="#729e7b" strokeWidth="3" strokeLinecap="round" />
-          {points.map((point, index) => <circle key={index} cx={index * 260 + 20} cy={74 - ((point.bmi - min) / range) * 44} r="5" fill="#47795b" />)}
+          <path d={smoothPath(curvePoints)} fill="none" stroke="#729e7b" strokeWidth="3" strokeLinecap="round" />
+          <circle cx={20} cy={startY} r="5" fill="#47795b" />
+          <circle cx={280} cy={targetY} r="5" fill="#47795b" />
         </svg>
       </div>
       <div className="preview-curve-labels"><span>当前 {points[0].bmi}</span><span>目标 {points[1].bmi}</span></div>
-      <p className="locked-copy">只展示当前与目标摘要点，完整按周轨迹仅在解锁后返回。</p>
+      <p className="locked-copy">曲线为演示估算，重点标出当前与目标 BMI。</p>
     </div>
   );
 }
@@ -501,26 +515,35 @@ function Trajectory({ points }: { points: Array<{ week: number; weightKg: number
   const bmiValues = points.map((point) => point.bmi);
   const minBmi = Math.min(...bmiValues);
   const bmiRange = Math.max(1, Math.max(...bmiValues) - minBmi);
-  const bmiPoints = points.map((point, index) => {
-    const x = 8 + (index / Math.max(1, points.length - 1)) * 304;
-    const y = 79 - ((point.bmi - minBmi) / bmiRange) * 63;
-    return `${x},${y}`;
-  }).join(" ");
+  const curvePoints = points.map((point, index) => ({ x: 8 + (index / Math.max(1, points.length - 1)) * 304, y: 79 - ((point.bmi - minBmi) / bmiRange) * 63 }));
   return (
     <div className="trajectory">
       <strong>体重与 BMI 预测曲线</strong>
-      <div className="trajectory-plot" role="img" aria-label={`${points.length} 个按周体重与 BMI 预测点`}>
+      <div className="trajectory-plot" role="img" aria-label={points.length + " 个按周体重与 BMI 预测点"}>
         <svg className="bmi-curve" viewBox="0 0 320 84" preserveAspectRatio="none" aria-hidden="true">
-          <polyline points={bmiPoints} fill="none" stroke="#d08152" strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" />
+          <path d={smoothPath(curvePoints)} fill="none" stroke="#d08152" strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" />
         </svg>
         {points.map((point, index) => {
           const height = 22 + ((point.weightKg - low) / range) * 37;
           const opacity = 0.48 + (index / Math.max(1, points.length - 1)) * 0.45;
-          return <span className="trajectory-bar" key={point.week} title={`第 ${point.week} 周 · BMI ${point.bmi} · ${point.weightKg} kg`} style={{ height: `${height}px`, opacity, left: `${(index / Math.max(1, points.length - 1)) * 100}%` }} />;
+          return <span className="trajectory-bar" key={point.week} title={"第 " + point.week + " 周 · BMI " + point.bmi + " · " + point.weightKg + " kg"} style={{ height: height + "px", opacity, left: (index / Math.max(1, points.length - 1)) * 100 + "%" }} />;
         })}
       </div>
-      <div className="chart-legend"><span><i className="legend-swatch weight-swatch" />体重估算（柱）</span><span><i className="legend-swatch bmi-swatch" />BMI 估算（线）</span></div>
+      <div className="chart-legend"><span><i className="legend-swatch weight-swatch" />体重估算（柱）</span><span><i className="legend-swatch bmi-swatch" />BMI 估算（柔和曲线）</span></div>
       <p className="locked-copy">BMI/体重按演示算法估算，实际变化会有差异，不代表医学预测。</p>
     </div>
   );
+}
+
+function smoothPath(points: Array<{ x: number; y: number }>): string {
+  if (points.length === 0) return "";
+  if (points.length === 1) return "M " + points[0].x + " " + points[0].y;
+  let path = "M " + points[0].x + " " + points[0].y;
+  for (let index = 1; index < points.length; index += 1) {
+    const previous = points[index - 1];
+    const current = points[index];
+    const midpoint = (previous.x + current.x) / 2;
+    path += " C " + midpoint + " " + previous.y + ", " + midpoint + " " + current.y + ", " + current.x + " " + current.y;
+  }
+  return path;
 }

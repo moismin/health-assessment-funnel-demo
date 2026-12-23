@@ -40,4 +40,4 @@
 
 ## 本原型当前状态
 
-已完成可运行的本地 funnel、分步保存和进度恢复、当前/目标 BMI、年龄区间/体型画像、preview/full 结果隔离、可选 health consent、邮箱/地区时区、offer snapshot、CNY 模拟订单、支付宝/微信模拟支付、payment event 和概念 entitlement、21 项自动化测试、Prisma schema、两次 PostgreSQL migration、字段级 Schema 图和 GitHub Actions 配置。本地开发和 Prisma 集成测试使用 PGlite PostgreSQL-wire server；标准 PostgreSQL 连接由 `DATABASE_URL` 提供。Prisma Postgres Development 数据库已完成扩展 migration 并通过核验。Vercel 公网部署已完成；真实支付、真实邮件通知和真实支付宝/微信 SDK 仍未配置。迁移背景、验证结果及 BetterMe 走查范围见 [`docs/implementation-update-2026-12-21.md`](implementation-update-2026-12-21.md)。
+已完成可运行的本地 funnel、分步保存和进度恢复、当前/目标 BMI、年龄区间/体型画像、preview/full 结果隔离、可选 health consent、邮箱/地区时区、offer snapshot、CNY 模拟订单、支付宝/微信模拟支付、payment event 和概念 entitlement、21 项自动化测试、Prisma schema、三次 PostgreSQL migration、字段级 Schema 图和 GitHub Actions 配置。本地开发和 Prisma 集成测试使用 PGlite PostgreSQL-wire server；标准 PostgreSQL 连接由 `DATABASE_URL` 提供。Prisma Postgres Development 数据库已完成扩展 migration 并通过核验。Vercel 公网部署已完成；真实支付、真实邮件通知和真实支付宝/微信 SDK 仍未配置。迁移背景、验证结果及 BetterMe 走查范围见 [`docs/implementation-update-2026-12-21.md`](implementation-update-2026-12-21.md)。

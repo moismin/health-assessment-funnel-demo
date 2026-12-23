@@ -69,6 +69,21 @@ h1 { margin: 0; color: #253a31; font-size: clamp(28px, 5vw, 37px); font-weight: 
 }
 .app-panel { min-height: 355px; padding: 32px 38px 34px; }
 .loading { min-height: 285px; display: flex; align-items: center; justify-content: center; gap: 11px; color: var(--muted); font-size: 14px; }
+.report-loader { min-height: 355px; display: grid; place-items: center; align-content: center; gap: 10px; text-align: center; color: #6d7c72; }
+.report-loader h2 { margin: 6px 0 0; color: #304a3d; font-size: 21px; font-weight: 600; }
+.report-loader p { margin: 0; color: #87938a; font-size: 12px; }
+.report-loader-orbit { position: relative; width: 78px; height: 78px; border: 1px solid #d9e6d9; border-radius: 50%; animation: loader-breathe 2.2s ease-in-out infinite; }
+.report-loader-orbit::before, .report-loader-orbit::after { position: absolute; inset: 11px; border: 1px solid #acd0b1; border-radius: 50%; content: ""; animation: loader-spin 3.4s linear infinite; }
+.report-loader-orbit::after { inset: 23px; border-color: #e7b995; animation-direction: reverse; animation-duration: 2.2s; }
+.report-loader-orbit span { position: absolute; top: 8px; left: 50%; width: 7px; height: 7px; border-radius: 50%; background: #6f9f7b; transform: translateX(-50%); }
+.report-loader-orbit span:nth-child(2) { top: auto; right: 8px; bottom: 13px; left: auto; background: #d48e62; transform: none; }
+.report-loader-orbit span:nth-child(3) { top: auto; bottom: 8px; left: 17px; background: #a1b7a5; transform: none; }
+.report-loader-steps { display: flex; gap: 16px; margin-top: 10px; color: #8c9c90; font-size: 10px; }
+.report-loader-steps span { animation: loader-step 1.8s ease-in-out infinite; }
+.report-loader-steps span:nth-child(2) { animation-delay: .25s; }.report-loader-steps span:nth-child(3) { animation-delay: .5s; }
+@keyframes loader-spin { to { transform: rotate(360deg); } }
+@keyframes loader-breathe { 50% { transform: scale(1.06); box-shadow: 0 0 0 10px rgba(172, 208, 177, .12); } }
+@keyframes loader-step { 50% { color: #3f795b; transform: translateY(-2px); } }
 .spinner { width: 17px; height: 17px; border: 2px solid #dce7df; border-top-color: var(--green); border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .step-meta { display: flex; align-items: center; justify-content: space-between; color: #849087; font-size: 12px; }
@@ -172,7 +187,22 @@ h1 { margin: 0; color: #253a31; font-size: clamp(28px, 5vw, 37px); font-weight: 
 .consent-check { display: flex; align-items: flex-start; gap: 9px; margin: 10px 0 20px; color: #718078; font-size: 11px; line-height: 1.55; }
 .consent-check input { margin-top: 3px; accent-color: #558e6a; }
 .offer-list { display: grid; gap: 10px; margin: 15px 0; }
-.offer-option { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 11px; padding: 14px; border: 1px solid #e2e9e1; border-radius: 12px; background: #fbfcf9; }
+.checkout-preview-inline { float: left; width: 42%; margin: 12px 4% 18px 0; padding: 6px; border-radius: 14px; background: #f8fbf7; }
+.checkout-preview-inline .preview-curve-card { margin-top: 0; }
+.checkout-preview-inline + .fieldset, .checkout-preview-inline ~ .offer-list { margin-left: 46%; }
+.pay-sheet::after { display: block; clear: both; content: ""; }
+.checkout-layout { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); gap: 18px; align-items: start; }
+.checkout-preview { padding: 10px; border: 1px solid #e3ebe2; border-radius: 14px; background: #f8fbf7; }
+.checkout-preview-title { margin: 2px 4px 6px; color: #4e6e57; font-size: 12px; font-weight: 700; }
+.checkout-preview .preview-curve-card { margin-top: 0; padding: 8px; border: 0; background: transparent; }
+.checkout-offers { min-width: 0; }
+.discount-banner { display: grid; gap: 3px; margin-bottom: 10px; padding: 11px 13px; border-radius: 10px; color: #7f3e2b; background: #fce9e0; }
+.discount-banner strong { font-size: 13px; }.discount-banner span { color: #9b6c5c; font-size: 10px; }
+
+.offer-option { position: relative; display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 11px; padding: 26px 14px 14px; border: 1px solid #e2e9e1; border-radius: 12px; background: #fbfcf9; }
+.offer-discount { position: absolute; top: 8px; left: 10px; padding: 2px 7px; border-radius: 5px; color: #a34631; background: #fbe4dc; font-size: 12px; font-weight: 700; }
+.offer-price { display: grid; justify-items: end; gap: 2px; min-width: 82px; }
+.offer-price s { color: #9b9f98; font-size: 10px; }.offer-price strong { color: #345a43; font-size: 21px; }
 .offer-option p { margin: 6px 0 0; }
 .offer-option > strong { color: #345a43; white-space: nowrap; }
 .offer-option .button { min-height: 38px; padding: 0 12px; }
@@ -185,7 +215,7 @@ h1 { margin: 0; color: #253a31; font-size: clamp(28px, 5vw, 37px); font-weight: 
 .chart-legend { display: flex; justify-content: space-between; gap: 8px; margin-top: 11px; color: #849080; font-size: 10px; }
 .legend-swatch { display: inline-block; width: 9px; height: 9px; margin-right: 5px; border-radius: 2px; background: #85ae8d; }
 .bmi-swatch { background: #d08152; }
-.profile-character-card { display: flex; align-items: center; gap: 13px; margin: -2px 0 18px; padding: 11px 13px; border: 1px solid #e9eee8; border-radius: 12px; background: #fafcf9; }
+.profile-character-card { display: none; }
 .profile-character-art { display: grid; width: 72px; height: 72px; flex: 0 0 72px; place-items: center; overflow: hidden; border-radius: 12px; background: #eef4ed; }
 .profile-character-card strong { color: #526b59; font-size: 11px; }
 .profile-character-card p { margin: 4px 0 0; color: #8b968d; font-size: 10px; line-height: 1.45; }
@@ -209,6 +239,11 @@ h1 { margin: 0; color: #253a31; font-size: clamp(28px, 5vw, 37px); font-weight: 
   .form-grid { gap: 0 10px; }
   .input, .select { padding: 0 10px; }
   .button { padding: 0 14px; }
+  .checkout-layout { grid-template-columns: 1fr; }
+  .checkout-preview-inline { float: none; width: auto; margin: 12px 0 18px; }
+  .checkout-preview-inline + .fieldset, .checkout-preview-inline ~ .offer-list { margin-left: 0; }
+  .checkout-preview-inline { float: none; width: auto; margin: 12px 0 18px; }
+  .checkout-preview-inline + .fieldset, .checkout-preview-inline ~ .offer-list { margin-left: 0; }
   .offer-option { grid-template-columns: 1fr auto; }
   .offer-option .button { grid-column: 1 / -1; width: 100%; }
 }

@@ -7,7 +7,7 @@
 截至 2026-12-22，本次已完成：
 
 1. 连接云数据库前做只读预检，确认 `public` 中尚无本项目业务表。
-2. 在云库应用初始 migration 和 `20261222010000_funnel_checkout_foundation` 扩展 migration，创建六张核心表和七张漏斗扩展表及 Prisma migration history。再次读取 `_prisma_migrations`，确认两次 migration 的名称、SHA-256 checksum 和完成状态匹配。
+2. 在云库应用初始 migration、`20261222010000_funnel_checkout_foundation` 扩展 migration 和 token lifecycle migration，创建六张核心表和七张漏斗扩展表及 Prisma migration history。再次读取 `_prisma_migrations`，确认三次 migration 的名称、SHA-256 checksum 和完成状态匹配。
 3. 在一个事务中从本机持久化 PGlite 导入用户、session、session token、答案、结果和订阅；session token 重新签发，数据库只保存新 token 的 SHA-256 哈希。
 4. 行数、主键、所有 session 字段、JSON 答案/结果、BMI/目标日期/曲线、订阅字段以及恢复 token hash 均逐项核验。
 5. 再运行只读核验命令，确认本地和云库内容一致，migration history 未漂移。

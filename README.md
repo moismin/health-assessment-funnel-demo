@@ -24,6 +24,8 @@ npm run dev
 | --- | --- | --- |
 | `POST` | `/api/sessions` | 创建匿名测评 session，返回 session ID，并设置 HttpOnly cookie |
 | `GET` | `/api/sessions/current` | 恢复当前 session 的答案、版本和会员状态 |
+| `POST` | `/api/sessions/current/token/rotate` | 轮换 bearer token，旧 token 立即撤销，新的有效期为 1 天 |
+| `POST` | `/api/sessions/current/token/revoke` | 撤销当前 bearer token 并清除 cookie |
 | `PUT` | `/api/sessions/current/steps/:stepKey` | 增量保存 `profile`、`body` 或 `activity`；用 JSON `version` 或 `If-Match` 做乐观并发控制 |
 | `POST` | `/api/sessions/current/complete` | 检查全部步骤后由服务端计算和保存结果 |
 | `GET` | `/api/sessions/current/result` | 未订阅时只返回预览字段；订阅后才返回日期、曲线和输入快照 |
@@ -36,7 +38,7 @@ npm run dev
 | `POST` | `/api/pay` | 模拟支付并激活当前 session 的订阅；拒绝客户端传入会员状态 |
 | `GET` | `/api/health` | 健康检查 |
 
-API 错误统一返回 `{ "error": { "code": "...", "message": "..." } }`。session cookie 中的随机 token 只存浏览器；数据库仅保存 token 的 SHA-256 哈希。结果接口由服务端分别组装 preview/full 响应，非会员响应本身不含 `targetDate`、`trajectory` 或 `inputs`，不只是前端遮挡。
+API 错误统一返回 `{ "error": { "code": "...", "message": "..." } }`。session cookie 中的随机 token 只存浏览器；数据库仅保存 token 的 SHA-256 哈希。session token 有 1 天过期时间，支持服务端撤销和轮换。结果接口由服务端分别组装 preview/full 响应，非会员响应本身不含 `targetDate`、`trajectory` 或 `inputs`，不只是前端遮挡。
 
 ### 数据关系
 
@@ -82,7 +84,7 @@ DIRECT_URL=postgres://...direct.../postgres?sslmode=require
 
 `DATABASE_URL` 用于应用运行时连接，`DIRECT_URL` 给 `prisma migrate deploy` 使用。不要把真实密码写入仓库或 README。Prisma Postgres 支持通过 Prisma Console 创建空数据库；如果要把已有 PostgreSQL 快照导入 Prisma Postgres，应按 `pg_dump` → `pg_restore` → 行数核对 → 切换连接串的流程操作。当前本地 PGlite 数据只有演示记录，Vercel 不会读取本地 `data/pglite` 目录。
 
-本机已把 `data/pglite/` 的初始演示数据导入截图所示 Prisma Postgres Development 数据库，并完成两次 migration、行数/ID/内容、migration checksum 与 session token hash 核验。扩展 migration 后云库为 14 张 public 表；后续演示 session 的数量会随走查变化，以只读核验命令输出为准。部署和完整说明见 [`docs/prisma-postgres-migration.md`](docs/prisma-postgres-migration.md)。迁移 URL 保存在 Git 忽略的 `.env.migration.local`；`data/migration-private/` 保存本机压缩源库备份和恢复 token 文件，均不得提交或分享。
+本机已把 `data/pglite/` 的初始演示数据导入截图所示 Prisma Postgres Development 数据库，并完成三次 migration、行数/ID/内容、migration checksum 与 session token hash 核验。扩展 migration 后云库为 14 张 public 表；后续演示 session 的数量会随走查变化，以只读核验命令输出为准。部署和完整说明见 [`docs/prisma-postgres-migration.md`](docs/prisma-postgres-migration.md)。迁移 URL 保存在 Git 忽略的 `.env.migration.local`；`data/migration-private/` 保存本机压缩源库备份和恢复 token 文件，均不得提交或分享。
 
 可重复执行以下只读检查：
 
@@ -92,7 +94,7 @@ npm run db:check-cloud
 npm run db:verify-local-import:cloud
 ```
 
-`db:check-cloud` 会检查 14 张表和两次 migration checksum。`db:verify-local-import:cloud` 是初始 PGlite 快照的严格行数/内容核验；云端后来新增 session 后，它会如实报告行数漂移，不应为了让它通过而清理云数据。不要再运行首次用的 `npm run db:migrate:cloud` 或 `npm run db:import-local:cloud`；当前云库已有表和数据，重新执行会被空库保护检查拒绝。
+`db:check-cloud` 会检查 14 张表和三次 migration checksum。`db:verify-local-import:cloud` 是初始 PGlite 快照的严格行数/内容核验；云端后来新增 session 后，它会如实报告行数漂移，不应为了让它通过而清理云数据。不要再运行首次用的 `npm run db:migrate:cloud` 或 `npm run db:import-local:cloud`；当前云库已有表和数据，重新执行会被空库保护检查拒绝。
 
 ## 算法假设
 

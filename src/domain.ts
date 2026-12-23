@@ -166,6 +166,38 @@ export function validateStep(step: string, raw: unknown): ProfileAnswer | BodyAn
   throw new AppError(404, "UNKNOWN_STEP", "This assessment step does not exist");
 }
 
+/** Validate a single question answer while a step is still being filled. */
+export function validatePartialStep(step: string, raw: unknown): Partial<ProfileAnswer> | Partial<BodyAnswer> | Partial<ActivityAnswer> {
+  const data = asObject(raw, "data");
+  if (step === "profile") {
+    exactKeys(data, ["gender", "ageBand", "goal", "currentBuild", "targetBuild"], "profile");
+    const result: Partial<ProfileAnswer> = {};
+    if (data.gender !== undefined) result.gender = choice(data.gender, values.gender, "gender");
+    if (data.ageBand !== undefined) result.ageBand = choice(data.ageBand, values.ageBand, "ageBand");
+    if (data.goal !== undefined) result.goal = choice(data.goal, values.goal, "goal");
+    if (data.currentBuild !== undefined) result.currentBuild = choice(data.currentBuild, values.currentBuild, "currentBuild");
+    if (data.targetBuild !== undefined) result.targetBuild = choice(data.targetBuild, values.targetBuild, "targetBuild");
+    if (Object.keys(result).length === 0) throw new AppError(422, "VALIDATION_ERROR", "profile 至少需要一个回答");
+    return result;
+  }
+  if (step === "body") {
+    exactKeys(data, ["age", "heightCm", "weightKg", "targetWeightKg"], "body");
+    const result: Partial<BodyAnswer> = {};
+    if (data.age !== undefined) result.age = numberInRange(data.age, "age", 18, 100, true);
+    if (data.heightCm !== undefined) result.heightCm = numberInRange(data.heightCm, "heightCm", 120, 230);
+    if (data.weightKg !== undefined) result.weightKg = numberInRange(data.weightKg, "weightKg", 30, 300);
+    if (data.targetWeightKg !== undefined) result.targetWeightKg = numberInRange(data.targetWeightKg, "targetWeightKg", 30, 300);
+    if (Object.keys(result).length === 0) throw new AppError(422, "VALIDATION_ERROR", "body 至少需要一个回答");
+    return result;
+  }
+  if (step === "activity") {
+    exactKeys(data, ["frequency"], "activity");
+    if (data.frequency === undefined) throw new AppError(422, "VALIDATION_ERROR", "frequency is required");
+    return { frequency: choice(data.frequency, values.frequency, "frequency") };
+  }
+  throw new AppError(404, "UNKNOWN_STEP", "This assessment step does not exist");
+}
+
 export function validateAssessment(raw: unknown): AssessmentInput {
   const root = asObject(raw, "assessment");
   exactKeys(root, ["profile", "body", "activity"], "assessment");

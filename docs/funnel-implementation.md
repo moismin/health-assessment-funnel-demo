@@ -75,7 +75,7 @@ offer_exposures 保存展示时的周期、币种、原价、折扣、折后价�
 - 免费/完整结果的字段级权限投影；
 - health consent 占位接口、邮箱/联系信息和通知状态；
 - offer snapshot、订单、支付事件、订阅和付款后概念权益；
-- Prisma + PostgreSQL schema、两次 migration、PGlite/CI 集成测试和 BetterMe 走查文档；
+- Prisma + PostgreSQL schema、三次 migration、PGlite/CI 集成测试和 BetterMe 走查文档；
 - Next.js App Router 页面中的人物示意、BMI 预览曲线、方案选择和模拟支付宝/微信支付；
 - Prisma Postgres Development 云库的扩展 migration、数据导入和行数/内容/checksum 核验。
 
