@@ -14,7 +14,7 @@
 | --- | --- |
 | 完整可演示的线上链接 | <https://health-assessment-funnel-demo.vercel.app> |
 | `/pay` 可重放调用方式 | 见下文“完整 `/pay` 重放”；同样可用于线上 |
-| 已支付测试 sessionId | 见“演示 session 与付费前后对比”（3 个已支付 + 1 个未支付 session） |
+| 已支付测试 sessionId | 见“演示 session 与付费前后对比”（当前已支付 + 未支付演示 session，及只读对比接口） |
 | 代码仓库 + README + API 文档 | [GitHub 仓库](https://github.com/moismin/health-assessment-funnel-demo)（public）及本 README |
 | 自动化测试 + CI | `npm test`（32 个测试）、`npm run test:e2e`（Playwright）、GitHub Actions 一键运行并已通过 |
 | 数据库 Schema 图 | 见“数据模型”；字段级完整版见 [`docs/database-schema.md`](docs/database-schema.md) |
@@ -32,14 +32,14 @@ BASE=https://health-assessment-funnel-demo.vercel.app
 curl -sS "$BASE/api/health"
 
 # 已支付 session：完整结果（含 targetDate、trajectory、inputs）
-curl -sS "$BASE/api/demo/sessions/1b3aa408-ced9-4ed2-8120-96fc84b2dbe0/result"
+curl -sS "$BASE/api/demo/sessions/109a6023-021e-4876-97d2-7878afaa8abd/result"
 
 # 同一个已支付 session 的“付费前”视角：服务端只返回 BMI 端点和预览字段
-curl -sS "$BASE/api/demo/sessions/1b3aa408-ced9-4ed2-8120-96fc84b2dbe0/result?view=preview"
+curl -sS "$BASE/api/demo/sessions/109a6023-021e-4876-97d2-7878afaa8abd/result?view=preview"
 
 # 未支付且已完成测评的 session：默认只返回预览；显式索要完整结果返回 402
-curl -sS "$BASE/api/demo/sessions/3c5da504-e8f8-4124-aa83-72249da4b725/result"
-curl -sS "$BASE/api/demo/sessions/3c5da504-e8f8-4124-aa83-72249da4b725/result?view=full"
+curl -sS "$BASE/api/demo/sessions/c3af0658-a44e-498b-b342-272b6b6ac54e/result"
+curl -sS "$BASE/api/demo/sessions/c3af0658-a44e-498b-b342-272b6b6ac54e/result?view=full"
 ```
 
 Windows PowerShell 请使用 `curl.exe`，避免命中 PowerShell 的 `curl` 别名。
@@ -108,7 +108,7 @@ API 错误统一返回 `{ "error": { "code": "...", "message": "..." } }`。浏�
 - `view=full` 只在 session 所属用户的订阅为 `active` 时返回完整结果，否则返回 `402 SUBSCRIPTION_REQUIRED`；
 - 不提供任何写操作。
 
-迁移把早期导入的 4 个演示 session 标记为 `is_demo=true`（下方表格）；也可以用脚本生成全新的、与当前算法版本和完整画像字段一致的演示 session：
+迁移把早期导入的 4 个演示 session 标记为 `is_demo=true`；当前推荐使用下面这组由 `demo:seed` 在部署数据库上生成的演示 session，它们与当前算法版本（`demo-1.2`）、完整画像字段和健康同意记录一致：
 
 ```powershell
 npm run demo:seed        # 本地 PGlite；会创建 2 个 is_demo session 并输出可直接粘贴的表格
@@ -117,12 +117,10 @@ npm run demo:seed:cloud  # 使用本机 .env.migration.local 指向的托管 Pos
 
 | 状态 | sessionId |
 | --- | --- |
-| 已支付（完整结果） | `1b3aa408-ced9-4ed2-8120-96fc84b2dbe0` |
-| 已支付（完整结果） | `90d45988-6aff-49f2-9b0f-6881e920377e` |
-| 已支付（完整结果） | `96b4a534-2a2d-4871-84d1-cb1c390d9565` |
-| 已完成但未支付（预览） | `3c5da504-e8f8-4124-aa83-72249da4b725` |
+| 已支付（完整结果） | `109a6023-021e-4876-97d2-7878afaa8abd` |
+| 已完成但未支付（预览） | `c3af0658-a44e-498b-b342-272b6b6ac54e` |
 
-这些 session 均为走查时生成的虚构演示数据；早期导入的已支付 session 使用了较早的算法/问卷快照。重新运行 `demo:seed` 后，把脚本输出的表格替换到本节即可获得当前算法版本、完整画像且已记录健康同意的演示数据。
+这些 session 均为虚构演示数据。重新运行 `demo:seed` 会再生成一对新的演示 session 并输出可直接粘贴的表格；早期导入的 4 个演示 session 也仍然有效，但使用的算法/问卷快照较早。
 
 ## 完整 `/pay` 重放
 
@@ -272,6 +270,7 @@ npm run demo:cleanup:apply  # 清理 7 天前的非演示草稿 session、过期
 
 ```powershell
 npm run db:check-cloud
+npm run db:migrate:pending:cloud  # 按顺序应用本地尚未应用到云库的 migration，并写入 _prisma_migrations
 ```
 
 更完整的迁移、备份与本机恢复说明见 [`docs/prisma-postgres-migration.md`](docs/prisma-postgres-migration.md)。该文档不包含连接串或原始 token。
