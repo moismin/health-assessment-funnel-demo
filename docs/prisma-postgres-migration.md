@@ -1,5 +1,7 @@
 # Prisma Postgres 本机数据迁移记录
 
+> 2026-12-24 更新：已额外应用 `20261224120000_user_identity_demo_and_rate_limits`（用户级订阅/权益、`user_tokens`、`is_demo`、`api_rate_limits`），云库现有 16 张 public 表；并新增 `db:migrate:pending:cloud` 用于按顺序应用尚未应用的 migration。以下内容保留为 2026-12-22 的初始导入记录。
+
 ## 本次目标和结果
 
 目标为 Prisma Console 截图所示 `hilarious-violet-mink` 项目：`main` branch 下名为 `Development` 的 Prisma Postgres 数据库。通过配置文件中的 **direct / connection pooling off** 连接串，读取确认连到 PostgreSQL 17.2 数据库 `postgres`。连接串、用户名、密码和 session bearer token 均未写入本文件。
