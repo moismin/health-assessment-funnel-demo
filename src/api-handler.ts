@@ -33,12 +33,48 @@ function parseVersion(request: Request, body: unknown): number {
   return value;
 }
 
-function jsonResponse(payload: unknown, status = 200, headers?: HeadersInit): Response {
-  const resultHeaders = new Headers(headers);
+function jsonResponse(payload: unknown, status = 200, options: { headers?: HeadersInit; cookies?: string[] } = {}): Response {
+  const resultHeaders = new Headers(options.headers);
   resultHeaders.set("Content-Type", "application/json; charset=utf-8");
   resultHeaders.set("Cache-Control", "no-store");
   resultHeaders.set("X-Content-Type-Options", "nosniff");
+  for (const cookie of options.cookies ?? []) resultHeaders.append("Set-Cookie", cookie);
   return new Response(JSON.stringify(payload), { status, headers: resultHeaders });
+}
+
+const SESSION_COOKIE_MAX_AGE = 24 * 60 * 60;
+const USER_COOKIE_MAX_AGE = 180 * 24 * 60 * 60;
+
+function buildCookie(name: string, value: string, maxAge: number): string {
+  return [
+    `${name}=${encodeURIComponent(value)}`,
+    "HttpOnly",
+    "SameSite=Lax",
+    "Path=/",
+    `Max-Age=${maxAge}`,
+    ...(process.env.NODE_ENV === "production" ? ["Secure"] : []),
+  ].join("; ");
+}
+
+function clearCookie(name: string): string {
+  return `${name}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`;
+}
+
+function clientIp(request: Request): string {
+  const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+  return forwarded || request.headers.get("x-real-ip")?.trim() || "local";
+}
+
+function rateLimitFromEnv(name: string, fallback: number): number {
+  const value = Number(process.env[name] ?? fallback);
+  return Number.isInteger(value) && value > 0 ? value : fallback;
+}
+
+async function enforceRateLimit(store: Store, key: string, limit: number, windowMs = 60_000): Promise<void> {
+  const result = await store.consumeRateLimit(key, limit, windowMs);
+  if (!result.allowed) {
+    throw new AppError(429, "RATE_LIMITED", "请求过于频繁，请稍后再试", { retryAfterSeconds: result.retryAfterSeconds });
+  }
 }
 
 function errorResponse(error: unknown): Response {
@@ -55,31 +91,7 @@ function isEmptyObject(value: unknown): boolean {
 
 type StoredResult = Awaited<ReturnType<Store["result"]>>["result"];
 
-/**
- * Fictional seeded sessions that reviewers can read without a cookie to compare
- * the free and paid projections. Session tokens stay private; only these
- * explicitly allowlisted demo session IDs are reachable through the read-only
- * `/api/demo/sessions/:sessionId/result` endpoint. Set DEMO_SESSION_IDS to a
- * comma-separated list to replace the built-in demo list.
- */
-const DEFAULT_DEMO_SESSION_IDS = [
-  // Paid demo sessions from the seeded Prisma Postgres Development database.
-  "1b3aa408-ced9-4ed2-8120-96fc84b2dbe0",
-  "90d45988-6aff-49f2-9b0f-6881e920377e",
-  "96b4a534-2a2d-4871-84d1-cb1c390d9565",
-  // Completed but unpaid demo session, useful as the "before payment" view.
-  "3c5da504-e8f8-4124-aa83-72249da4b725",
-];
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function isAllowlistedDemoSession(sessionId: string): boolean {
-  if (!UUID_PATTERN.test(sessionId)) return false;
-  const configured = process.env.DEMO_SESSION_IDS;
-  const allowed = (configured ? configured.split(",") : DEFAULT_DEMO_SESSION_IDS)
-    .map((value) => value.trim().toLowerCase())
-    .filter((value) => UUID_PATTERN.test(value));
-  return allowed.includes(sessionId.toLowerCase());
-}
 
 /**
  * The free projection deliberately returns only the two BMI endpoints. Do not
@@ -127,50 +139,46 @@ export async function handleApiRequest(request: Request, store: Store): Promise<
     const url = new URL(request.url);
     const { pathname } = url;
     const token = cookieValue(request, "assessment_session");
+    const userToken = cookieValue(request, "assessment_user");
     const method = request.method.toUpperCase();
 
     if (method === "GET" && pathname === "/api/health") {
-      return jsonResponse({ ok: true, service: "health-assessment-demo" });
+      try {
+        await store.ping();
+        return jsonResponse({ ok: true, service: "health-assessment-demo", database: "ok" });
+      } catch (error) {
+        console.error("Health check failed:", error);
+        return jsonResponse({ ok: false, service: "health-assessment-demo", database: "unavailable" }, 503);
+      }
     }
     if (method === "POST" && pathname === "/api/sessions") {
+      await enforceRateLimit(store, `sessions:${clientIp(request)}`, rateLimitFromEnv("RATE_LIMIT_SESSIONS_PER_MINUTE", 60));
       if (!isEmptyObject(await readJson(request))) throw new AppError(422, "VALIDATION_ERROR", "创建 session 不接受额外字段");
-      const created = await store.createSession();
-      const cookie = [
-        `assessment_session=${encodeURIComponent(created.token)}`,
-        "HttpOnly",
-        "SameSite=Lax",
-        "Path=/",
-        "Max-Age=86400",
-        ...(process.env.NODE_ENV === "production" ? ["Secure"] : []),
-      ].join("; ");
-      return jsonResponse({ sessionId: created.session.id, status: created.session.status, version: created.session.version }, 201, { "Set-Cookie": cookie });
+      const created = await store.createSession(userToken);
+      const cookies = [
+        buildCookie("assessment_session", created.token, SESSION_COOKIE_MAX_AGE),
+        buildCookie("assessment_user", created.userToken, USER_COOKIE_MAX_AGE),
+      ];
+      return jsonResponse({ sessionId: created.session.id, status: created.session.status, version: created.session.version }, 201, { cookies });
     }
     if (method === "POST" && pathname === "/api/sessions/current/token/rotate") {
       const rotated = await store.rotateSessionToken(token);
-      const cookieParts = [
-        "assessment_session=" + encodeURIComponent(rotated.token),
-        "HttpOnly",
-        "SameSite=Lax",
-        "Path=/",
-        "Max-Age=86400",
-      ];
-      if (process.env.NODE_ENV === "production") cookieParts.push("Secure");
-      return jsonResponse({ expiresAt: rotated.expiresAt }, 200, { "Set-Cookie": cookieParts.join("; ") });
+      return jsonResponse({ expiresAt: rotated.expiresAt }, 200, { cookies: [buildCookie("assessment_session", rotated.token, SESSION_COOKIE_MAX_AGE)] });
     }
     if (method === "POST" && pathname === "/api/sessions/current/token/revoke") {
       const revoked = await store.revokeSessionToken(token);
-      return jsonResponse(revoked, 200, { "Set-Cookie": "assessment_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0" });
+      return jsonResponse(revoked, 200, { cookies: [clearCookie("assessment_session")] });
     }
     if (method === "GET" && pathname === "/api/sessions/current") {
       return jsonResponse(await store.getCurrent(token));
     }
 
     // Read-only demo comparison endpoint. It never mutates data and only
-    // resolves session IDs that are explicitly allowlisted above.
+    // resolves sessions explicitly marked with `isDemo` by the seed script.
     const demoResultMatch = pathname.match(/^\/api\/demo\/sessions\/([^/]+)\/result$/);
     if (method === "GET" && demoResultMatch) {
       const sessionId = decodeURIComponent(demoResultMatch[1]);
-      if (!isAllowlistedDemoSession(sessionId)) {
+      if (!UUID_PATTERN.test(sessionId)) {
         throw new AppError(404, "DEMO_SESSION_NOT_FOUND", "找不到该演示 session");
       }
       const view = url.searchParams.get("view");
@@ -207,9 +215,8 @@ export async function handleApiRequest(request: Request, store: Store): Promise<
       return jsonResponse(await store.saveContact(token, await readJson(request)));
     }
 
-    // Health consent is an optional privacy placeholder for this interview
-    // prototype. The UI does not force it, but the API keeps the same separate
-    // resource boundary as the competitor funnel.
+    // Health-data consent is recorded as its own resource and is checked by
+    // complete(): a granted record is required before results can be created.
     if (method === "GET" && pathname === "/api/sessions/current/health-consents") {
       return jsonResponse(await store.getHealthConsents(token));
     }
@@ -238,15 +245,12 @@ export async function handleApiRequest(request: Request, store: Store): Promise<
 
     const orderMatch = pathname.match(/^\/api\/orders\/([^/]+)$/);
     if (method === "GET" && orderMatch) {
-      const current = await store.getCurrent(token);
-      const orders = (current.orders as Array<Record<string, unknown>> | undefined) ?? [];
-      const found = orders.find((order) => order.id === decodeURIComponent(orderMatch[1]));
-      if (!found) throw new AppError(404, "ORDER_NOT_FOUND", "找不到该订单");
-      return jsonResponse(found);
+      return jsonResponse(await store.getOrder(token, decodeURIComponent(orderMatch[1])));
     }
 
     if (method === "POST" && pathname === "/api/pay") {
       if (!isEmptyObject(await readJson(request))) throw new AppError(422, "VALIDATION_ERROR", "支付不接受客户端指定的会员状态");
+      await enforceRateLimit(store, `pay:${clientIp(request)}`, rateLimitFromEnv("RATE_LIMIT_PAY_PER_MINUTE", 30));
       return jsonResponse(await store.pay(token));
     }
 

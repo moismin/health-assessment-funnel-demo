@@ -1,6 +1,6 @@
 import test, { after, before, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { createApiTestHarness } from "./http-harness.ts";
 import { getFreeTcpPort } from "../src/database.ts";
 import { PGlite } from "@electric-sql/pglite";
@@ -13,6 +13,7 @@ let pgServer: PGLiteSocketServer | undefined;
 let testPrisma: PrismaClient | undefined;
 let baseUrl = "";
 let cookie = "";
+let userCookie = "";
 let pgPort = 0;
 
 before(async () => {
@@ -31,9 +32,14 @@ before(async () => {
   } else {
     localDatabase = new PGlite();
     await localDatabase.waitReady;
-    await localDatabase.exec(readFileSync(new URL("../prisma/migrations/20261221120000_init/migration.sql", import.meta.url), "utf8"));
-    await localDatabase.exec(readFileSync(new URL("../prisma/migrations/20261222010000_funnel_checkout_foundation/migration.sql", import.meta.url), "utf8"));
-    await localDatabase.exec(readFileSync(new URL("../prisma/migrations/20261223010000_session_token_lifecycle_and_discount/migration.sql", import.meta.url), "utf8"));
+    const migrationsDirectory = new URL("../prisma/migrations/", import.meta.url);
+    const migrationNames = readdirSync(migrationsDirectory, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort();
+    for (const name of migrationNames) {
+      await localDatabase.exec(readFileSync(new URL(`${name}/migration.sql`, migrationsDirectory), "utf8"));
+    }
     pgPort = await getFreeTcpPort();
     pgServer = new PGLiteSocketServer({ db: localDatabase, port: pgPort, host: "127.0.0.1", maxConnections: 10 });
     await pgServer.start();
@@ -50,8 +56,9 @@ before(async () => {
 });
 
 beforeEach(() => {
-  // Each test creates a fresh session in a disposable database.
+  // Each test starts as a fresh anonymous browser (no session/user cookies).
   cookie = "";
+  userCookie = "";
 });
 
 after(async () => {
@@ -80,10 +87,21 @@ async function queryRows<T extends object>(sql: string): Promise<T[]> {
 
 async function request(path: string, options: RequestInit = {}): Promise<{ response: Response; data: any }> {
   const headers = new Headers(options.headers || {});
-  if (cookie && !headers.has("Cookie")) headers.set("Cookie", cookie);
+  if (!headers.has("Cookie")) {
+    const jar = [userCookie, cookie].filter(Boolean).join("; ");
+    if (jar) headers.set("Cookie", jar);
+  }
   const response = await fetch(`${baseUrl}${path}`, { ...options, headers });
-  const newCookie = response.headers.get("set-cookie");
-  if (newCookie) cookie = newCookie.split(";")[0];
+  for (const raw of response.headers.getSetCookie()) {
+    const [pair, ...attributes] = raw.split(";");
+    const separator = pair.indexOf("=");
+    if (separator < 0) continue;
+    const name = pair.slice(0, separator).trim();
+    const value = pair.slice(separator + 1).trim();
+    const expired = attributes.some((attribute) => /^\s*max-age=0\s*$/i.test(attribute));
+    if (name === "assessment_session") cookie = value && !expired ? `assessment_session=${value}` : "";
+    if (name === "assessment_user") userCookie = value && !expired ? `assessment_user=${value}` : "";
+  }
   const data = await response.json().catch(() => null);
   return { response, data };
 }
@@ -99,6 +117,7 @@ async function createSession(): Promise<any> {
   const result = await request("/api/sessions", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
   assert.equal(result.response.status, 201);
   assert.ok(cookie.startsWith("assessment_session="));
+  assert.ok(userCookie.startsWith("assessment_user="));
   return result.data;
 }
 
@@ -125,6 +144,12 @@ async function completeCurrentSession(profile: Record<string, unknown> = baselin
     assert.equal(result.response.status, 200);
     version = result.data.version;
   }
+  const consent = await request("/api/sessions/current/health-consents", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ consentType: "health_data", policyVersion: "demo-privacy-v1", consentPlace: "test" }),
+  });
+  assert.equal(consent.response.status, 200);
   const completed = await request("/api/sessions/current/complete", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -387,6 +412,133 @@ test("keeps contact, offer, order, mock payment and entitlement states separate"
   assert.equal(repeated.data.alreadyPaid, true);
 });
 
+test("keeps membership and entitlements when a new session is created for the same anonymous user", async () => {
+  await createSession();
+  await completeCurrentSession();
+  const firstSession = await request("/api/sessions/current");
+  const firstSessionId = firstSession.data.sessionId;
+  const firstSessionCookie = cookie;
+
+  const offers = await request("/api/sessions/current/offers", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+  assert.equal(offers.response.status, 200);
+  const order = await request("/api/sessions/current/orders", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ offerExposureId: offers.data.offers[0].offerExposureId, provider: "alipay" }),
+  });
+  assert.equal(order.response.status, 201);
+  const paid = await request(`/api/orders/${order.data.orderId}/simulate-payment`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+  assert.equal(paid.response.status, 200);
+
+  // Simulate the short-lived session token being gone while the browser still
+  // holds the longer-lived anonymous user cookie.
+  cookie = "";
+  const second = await createSession();
+  assert.notEqual(second.sessionId, firstSessionId);
+  await completeCurrentSession();
+
+  const result = await request("/api/sessions/current/result");
+  assert.equal(result.response.status, 200);
+  assert.equal(result.data.member, true);
+  assert.ok(Array.isArray(result.data.trajectory));
+
+  const entitlements = await request("/api/sessions/current/entitlements");
+  assert.equal(entitlements.response.status, 200);
+  assert.equal(entitlements.data.entitlements.length, 1);
+
+  const oldSession = await request("/api/sessions/current", { headers: { Cookie: firstSessionCookie } });
+  assert.equal(oldSession.response.status, 200);
+  assert.equal(oldSession.data.sessionId, firstSessionId);
+  assert.equal(oldSession.data.subscription.status, "active");
+});
+
+test("requires a granted health-data consent before completion", async () => {
+  await createSession();
+  let version = 0;
+  for (const [step, data] of [["profile", baselineProfile], ["body", baselineBody], ["activity", { frequency: "moderate" }]] as const) {
+    const saved = await save(step, data, version);
+    assert.equal(saved.response.status, 200);
+    version = saved.data.version;
+  }
+
+  const blocked = await request("/api/sessions/current/complete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ version }),
+  });
+  assert.equal(blocked.response.status, 422);
+  assert.equal(blocked.data.error.code, "HEALTH_CONSENT_REQUIRED");
+
+  const consent = await request("/api/sessions/current/health-consents", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ consentType: "health_data", policyVersion: "demo-privacy-v1", consentPlace: "test" }),
+  });
+  assert.equal(consent.response.status, 200);
+  const completed = await request("/api/sessions/current/complete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ version }),
+  });
+  assert.equal(completed.response.status, 201);
+});
+
+test("rate-limits session creation per client IP", async () => {
+  const previous = process.env.RATE_LIMIT_SESSIONS_PER_MINUTE;
+  process.env.RATE_LIMIT_SESSIONS_PER_MINUTE = "2";
+  try {
+    const ip = "203.0.113.77";
+    const headers = { "Content-Type": "application/json", "X-Forwarded-For": ip };
+    const first = await request("/api/sessions", { method: "POST", headers, body: "{}" });
+    const second = await request("/api/sessions", { method: "POST", headers, body: "{}" });
+    assert.equal(first.response.status, 201);
+    assert.equal(second.response.status, 201);
+    const blocked = await request("/api/sessions", { method: "POST", headers, body: "{}" });
+    assert.equal(blocked.response.status, 429);
+    assert.equal(blocked.data.error.code, "RATE_LIMITED");
+    assert.ok(blocked.data.error.details.retryAfterSeconds >= 1);
+
+    const otherIp = await request("/api/sessions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Forwarded-For": "203.0.113.78" },
+      body: "{}",
+    });
+    assert.equal(otherIp.response.status, 201);
+  } finally {
+    if (previous === undefined) delete process.env.RATE_LIMIT_SESSIONS_PER_MINUTE;
+    else process.env.RATE_LIMIT_SESSIONS_PER_MINUTE = previous;
+  }
+});
+
+test("finds an order by id even when it is older than the five most recent orders", async () => {
+  await createSession();
+  await completeCurrentSession();
+  const orders = [];
+  for (let call = 0; call < 2; call += 1) {
+    const offers = await request("/api/sessions/current/offers", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    assert.equal(offers.response.status, 200);
+    for (const offer of offers.data.offers) {
+      const order = await request("/api/sessions/current/orders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ offerExposureId: offer.offerExposureId, provider: "alipay" }),
+      });
+      assert.equal(order.response.status, 201);
+      orders.push(order.data.orderId);
+    }
+  }
+  assert.equal(orders.length, 6);
+
+  const current = await request("/api/sessions/current");
+  assert.equal(current.data.orders.length, 5);
+  const notInSummary = orders.find((id) => !current.data.orders.some((order: any) => order.id === id));
+  assert.ok(notInSummary, "one of the six orders must fall outside the five-order summary");
+
+  const found = await request(`/api/orders/${notInSummary}`);
+  assert.equal(found.response.status, 200);
+  assert.equal(found.data.id, notInSummary);
+});
+
 test("rejects malformed, out-of-range and injected step payloads at the HTTP boundary", async () => {
   await createSession();
   const invalidBodies: Array<[string, unknown]> = [
@@ -452,6 +604,12 @@ test("blocks completion until every field is present, then accepts the boundary 
   saved = await save("body", { targetWeightKg: 64 }, version);
   assert.equal(saved.response.status, 200);
   version = saved.data.version;
+  const consent = await request("/api/sessions/current/health-consents", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ consentType: "health_data", policyVersion: "demo-privacy-v1", consentPlace: "test" }),
+  });
+  assert.equal(consent.response.status, 200);
   const completed = await request("/api/sessions/current/complete", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -483,6 +641,12 @@ test("enforces target-weight 70%/130% and maintenance 3% boundaries at completio
       assert.equal(saved.response.status, 200, `${label}: ${step}`);
       version = saved.data.version;
     }
+    const consent = await request("/api/sessions/current/health-consents", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ consentType: "health_data", policyVersion: "demo-privacy-v1", consentPlace: "test" }),
+    });
+    assert.equal(consent.response.status, 200, `${label}: consent`);
     const completed = await request("/api/sessions/current/complete", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -493,11 +657,10 @@ test("enforces target-weight 70%/130% and maintenance 3% boundaries at completio
   }
 });
 
-test("serves allowlisted demo sessions without a cookie and switches preview to full after payment", async () => {
-  const previous = process.env.DEMO_SESSION_IDS;
+test("serves demo-flagged sessions without a cookie and switches preview to full after payment", async () => {
   try {
     const created = await createSession();
-    process.env.DEMO_SESSION_IDS = created.sessionId;
+    await executeSql(`UPDATE assessment_sessions SET is_demo = true WHERE id = '${created.sessionId}'`);
     await completeCurrentSession();
 
     const unpaidPreview = await anonymousRequest(`/api/demo/sessions/${created.sessionId}/result`);
@@ -538,8 +701,7 @@ test("serves allowlisted demo sessions without a cookie and switches preview to 
     const malformed = await anonymousRequest("/api/demo/sessions/not-a-uuid/result");
     assert.equal(malformed.response.status, 404);
   } finally {
-    if (previous === undefined) delete process.env.DEMO_SESSION_IDS;
-    else process.env.DEMO_SESSION_IDS = previous;
+    // Nothing to restore: demo visibility is stored on the session row.
   }
 });
 
@@ -547,6 +709,7 @@ test("serves the health endpoint", async () => {
   const result = await request("/api/health");
   assert.equal(result.response.status, 200);
   assert.equal(result.data.ok, true);
+  assert.equal(result.data.database, "ok");
   assert.equal(result.data.service, "health-assessment-demo");
 });
 
@@ -555,10 +718,12 @@ test("applies the PostgreSQL migration with expected tables, keys and checks", a
     WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
       AND table_name IN (
         'assessment_answers', 'assessment_results', 'assessment_sessions', 'session_tokens', 'subscriptions', 'users',
-        'health_consents', 'questionnaire_contacts', 'plan_catalog', 'offer_exposures', 'orders', 'payment_events', 'entitlements'
+        'health_consents', 'questionnaire_contacts', 'plan_catalog', 'offer_exposures', 'orders', 'payment_events', 'entitlements',
+        'user_tokens', 'api_rate_limits'
       )
     ORDER BY table_name`);
   assert.deepEqual(tables.map((row) => row.table_name), [
+    "api_rate_limits",
     "assessment_answers",
     "assessment_results",
     "assessment_sessions",
@@ -571,15 +736,17 @@ test("applies the PostgreSQL migration with expected tables, keys and checks", a
     "questionnaire_contacts",
     "session_tokens",
     "subscriptions",
+    "user_tokens",
     "users",
   ]);
 
   const indexes = await queryRows<{ indexname: string }>(`SELECT indexname FROM pg_indexes
     WHERE schemaname = 'public' AND indexname IN (
       'idx_session_tokens_session', 'assessment_results_session_id_key',
-      'subscriptions_session_id_key', 'idx_sessions_user_updated', 'idx_answers_session'
+      'subscriptions_user_id_key', 'idx_sessions_user_updated', 'idx_answers_session',
+      'idx_user_tokens_user', 'idx_entitlements_user_status', 'idx_entitlements_session_status'
     ) ORDER BY indexname`);
-  assert.equal(indexes.length, 5);
+  assert.equal(indexes.length, 8);
 
   const extensionIndexes = await queryRows<{ indexname: string }>(`SELECT indexname FROM pg_indexes
     WHERE schemaname = 'public' AND indexname IN (
@@ -587,6 +754,10 @@ test("applies the PostgreSQL migration with expected tables, keys and checks", a
       'payment_events_provider_event_key', 'entitlements_order_key_key'
     ) ORDER BY indexname`);
   assert.equal(extensionIndexes.length, 5);
+
+  const removedSessionScopedSubscription = await queryRows<{ indexname: string }>(`SELECT indexname FROM pg_indexes
+    WHERE schemaname = 'public' AND indexname = 'subscriptions_session_id_key'`);
+  assert.equal(removedSessionScopedSubscription.length, 0);
 
   await assert.rejects(
     executeSql("INSERT INTO assessment_sessions (id, user_id, status, version, questionnaire_version, updated_at) VALUES (gen_random_uuid(), gen_random_uuid(), 'draft', -1, 'v1', now())"),

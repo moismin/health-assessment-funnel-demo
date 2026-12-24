@@ -190,6 +190,12 @@ export default function AssessmentWizard() {
       step = "activity";
     }
 
+    if (questionIndex === QUESTION_KEYS.length - 1 && data.get("healthConsent") !== "on") {
+      setBusy(false);
+      setError("请先同意健康数据处理说明，再生成评估结果");
+      return;
+    }
+
     try {
       const saved = await api<{ version: number }>(`/api/sessions/current/steps/${step}`, {
         method: "PUT",
@@ -201,6 +207,10 @@ export default function AssessmentWizard() {
         setQuestionIndex(questionIndex + 1);
       } else {
         setAnalyzing(true);
+        await api("/api/sessions/current/health-consents", {
+          method: "POST",
+          body: JSON.stringify({ consentType: "health_data", policyVersion: "demo-privacy-v1", consentPlace: "assessment-wizard" }),
+        });
         await api("/api/sessions/current/complete", {
           method: "POST",
           body: JSON.stringify({ version: nextSession.version }),
@@ -345,6 +355,7 @@ export default function AssessmentWizard() {
                         <option value="high">高频活动 · 训练量较大</option>
                       </select>
                     </label>
+                    <label className="consent-check"><input type="checkbox" name="healthConsent" required /><span>我同意将本次填写的健康数据用于生成本次测评结果</span></label>
                     <div className="locked-card"><p className="locked-title">你的回答会逐步保存</p><p className="locked-copy">离开后重新打开本页，当前浏览器 session 会恢复已提交的步骤。</p></div>
                   </>
                 )}

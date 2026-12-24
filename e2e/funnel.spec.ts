@@ -44,6 +44,7 @@ test("funnel saves progress, resumes after reload, and unlocks the full result a
   await expect(page.getByRole("heading", { name: "你一周的活动频率如何？" })).toBeVisible();
 
   await page.locator('select[name="frequency"]').selectOption("moderate");
+  await page.getByText("我同意将本次填写的健康数据用于生成本次测评结果", { exact: true }).click();
   await page.getByRole("button", { name: /生成我的评估/ }).click();
 
   // Free preview: summary is visible, paid-only date and trajectory are not.

@@ -33,26 +33,31 @@ try {
   for (const table of tables) console.log(`  ${table.table_name}`);
   const migrationTableExists = tables.some(({ table_name }) => table_name === "_prisma_migrations");
   if (migrationTableExists) {
-    const migrationNames = ["20261221120000_init", "20261222010000_funnel_checkout_foundation", "20261223010000_session_token_lifecycle_and_discount"];
+    const migrationNames = [
+      "20261221120000_init",
+      "20261222010000_funnel_checkout_foundation",
+      "20261223010000_session_token_lifecycle_and_discount",
+      "20261224120000_user_identity_demo_and_rate_limits",
+    ];
     const expected = migrationNames.map((migrationName) => ({ migrationName, checksum: createHash("sha256").update(readFileSync(join(process.cwd(), "prisma", "migrations", migrationName, "migration.sql"))).digest("hex") }));
     const history = await prisma.$queryRaw<Array<{ migration_name: string; checksum: string; finished_at: Date | null }>>`
       SELECT checksum::text AS checksum, finished_at
         , migration_name
       FROM "_prisma_migrations"
-      WHERE migration_name IN (${migrationNames[0]}, ${migrationNames[1]}, ${migrationNames[2]})
+      WHERE migration_name IN (${migrationNames[0]}, ${migrationNames[1]}, ${migrationNames[2]}, ${migrationNames[3]})
     `;
     const matching = expected.every((item) => history.some((row) => row.migration_name === item.migrationName && row.checksum === item.checksum && row.finished_at !== null));
-    console.log(matching ? "✓ 初始和 funnel foundation migration 名称、checksum、完成状态均已核对。" : "✗ migration history 与本地 migration 文件不匹配，请勿再次导入。");
+    console.log(matching ? "✓ 全部 migration 的名称、checksum、完成状态均已核对。" : "✗ migration history 与本地 migration 文件不匹配，请勿再次导入。");
     if (!matching) throw new Error("Prisma migration history checksum verification failed");
   }
   const sessions = await prisma.assessmentSession.findMany({
     orderBy: { id: "asc" },
-    select: { id: true, status: true, subscription: { select: { status: true } }, result: { select: { id: true } } },
+    select: { id: true, status: true, isDemo: true, user: { select: { subscription: { select: { status: true } } } }, result: { select: { id: true } } },
   });
   if (sessions.length > 0) {
     console.log(`当前有 ${sessions.length} 个 session（只列 session ID / 状态，不输出 session token）：`);
     for (const session of sessions) {
-      console.log(`  ${session.id} | ${session.status} | subscription=${session.subscription?.status ?? "missing"} | result=${session.result ? "yes" : "no"}`);
+      console.log(`  ${session.id} | ${session.status} | demo=${session.isDemo ? "yes" : "no"} | subscription=${session.user.subscription?.status ?? "missing"} | result=${session.result ? "yes" : "no"}`);
     }
   }
   const applicationTables = tables.filter(({ table_name }) => [

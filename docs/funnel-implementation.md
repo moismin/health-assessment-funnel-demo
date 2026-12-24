@@ -39,11 +39,12 @@ GET /api/sessions/current/result 根据订阅状态由服务端组装响应：
 
 ## 3. 健康同意与联系信息
 
-健康数据同意按竞品的独立资源留了位置，但按题目要求没有强制装配到当前三步 UI：
+健康数据同意是独立资源，并在服务端完成测评前强制校验（页面最后一步需要勾选同意）：
 
 - POST /api/sessions/current/health-consents：保存 consentType、policyVersion、consentPlace、status 和时间；
 - GET /api/sessions/current/health-consents：读取当前 session 的记录；
-- health_consents 以 (session_id, consent_type, policy_version) 唯一，便于同一政策版本幂等更新。
+- health_consents 以 (session_id, consent_type, policy_version) 唯一，便于同一政策版本幂等更新；
+- POST /api/sessions/current/complete 会检查该 session 最新的 `health_data` 同意是否为 `granted`，否则返回 `422 HEALTH_CONSENT_REQUIRED`。
 
 联系信息在进入方案页前填写：
 
@@ -65,7 +66,7 @@ GET /api/sessions/current/result 根据订阅状态由服务端组装响应：
 
 offer_exposures 保存展示时的周期、币种、原价、折扣、折后价、来源和有效期；创建订单时再复制 plan_snapshot 与 pricing_snapshot，历史订单不依赖方案目录的后续变化。payment_events 用 (provider, provider_event_id) 唯一键，重复确认不会重复授予权益。
 
-页面提供支付宝和微信支付两个模拟选项。确认按钮不会调用任何支付 SDK、不会生成二维码、不会扣款；它只写入模拟事件并展示概念权益。旧的 POST /api/pay 仍保留为兼容接口，但内部也经过 offer → order → payment event → entitlement 路径；新页面使用显式订单接口。
+页面提供支付宝和微信支付两个模拟选项。确认按钮不会调用任何支付 SDK、不会生成二维码、不会扣款；它只写入模拟事件并展示概念权益。POST /api/pay 保留为题目要求的模拟支付入口，只幂等激活 session 所属用户的订阅；新页面使用显式订单接口，订单支付会同时写入 payment event、用户级订阅和用户级权益。两类 token（1 天 session token、180 天匿名 user token）让订阅与权益跨 session 保留。
 
 ## 5. 已完成与仍未完成
 
@@ -73,9 +74,10 @@ offer_exposures 保存展示时的周期、币种、原价、折扣、折后价�
 
 - 三步问卷字段、服务端 BMI/摄入/轨迹计算和输入边界；
 - 免费/完整结果的字段级权限投影；
-- health consent 占位接口、邮箱/联系信息和通知状态；
-- offer snapshot、订单、支付事件、订阅和付款后概念权益；
-- Prisma + PostgreSQL schema、三次 migration、PGlite/CI 集成测试和 BetterMe 走查文档；
+- 服务端强制健康数据同意、邮箱/联系信息和通知状态；
+- offer snapshot、订单、支付事件、用户级订阅和用户级概念权益；
+- 用户级匿名身份（长期 cookie）、`is_demo` 演示标记、`demo:seed` / `demo:cleanup` 脚本、按 IP 限流；
+- Prisma + PostgreSQL schema、四次 migration、PGlite/CI 集成测试和 BetterMe 走查文档；
 - Next.js App Router 页面中的人物示意、BMI 预览曲线、方案选择和模拟支付宝/微信支付；
 - Prisma Postgres Development 云库的扩展 migration、数据导入和行数/内容/checksum 核验。
 

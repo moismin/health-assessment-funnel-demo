@@ -177,6 +177,12 @@ function assertSameCounts(source: Counts, target: Counts): void {
   }
 }
 
+function subscriptionUserId(data: DataSet, sessionId: unknown): string {
+  const session = data.sessions.find((row) => String(row.id) === String(sessionId));
+  if (!session) throw new Error(`找不到 subscription 对应的 session：${String(sessionId)}`);
+  return String(session.user_id);
+}
+
 async function assertSameIds(client: DataClient, data: DataSet): Promise<void> {
   const targetIds: Record<keyof DataSet, string[]> = {
     users: (await client.user.findMany({ select: { id: true }, orderBy: { id: "asc" } })).map((row) => row.id),
@@ -185,7 +191,7 @@ async function assertSameIds(client: DataClient, data: DataSet): Promise<void> {
     answers: (await client.assessmentAnswer.findMany({ select: { sessionId: true, stepKey: true } }))
       .map((row) => `${row.sessionId}:${row.stepKey}`).sort(),
     results: (await client.assessmentResult.findMany({ select: { sessionId: true }, orderBy: { sessionId: "asc" } })).map((row) => row.sessionId),
-    subscriptions: (await client.subscription.findMany({ select: { sessionId: true }, orderBy: { sessionId: "asc" } })).map((row) => row.sessionId),
+    subscriptions: (await client.subscription.findMany({ select: { userId: true }, orderBy: { userId: "asc" } })).map((row) => row.userId),
   };
   const sourceIds: Record<keyof DataSet, string[]> = {
     users: data.users.map((row) => String(row.id)).sort(),
@@ -193,7 +199,7 @@ async function assertSameIds(client: DataClient, data: DataSet): Promise<void> {
     tokens: data.tokens.map((row) => String(row.session_id)).sort(),
     answers: data.answers.map((row) => `${row.session_id}:${row.step_key}`).sort(),
     results: data.results.map((row) => String(row.session_id)).sort(),
-    subscriptions: data.subscriptions.map((row) => String(row.session_id)).sort(),
+    subscriptions: data.subscriptions.map((row) => subscriptionUserId(data, row.session_id)).sort(),
   };
   for (const key of Object.keys(sourceIds) as Array<keyof DataSet>) {
     if (sourceIds[key].join("\n") !== targetIds[key].join("\n")) {
@@ -275,14 +281,14 @@ async function assertSameContent(client: DataClient, data: DataSet): Promise<voi
 
   const sourceSubscriptions = data.subscriptions.map((row) => ({
     id: String(row.id),
-    sessionId: String(row.session_id),
+    userId: subscriptionUserId(data, row.session_id),
     status: String(row.status),
     activatedAt: asNullableDate(row.activated_at, "subscriptions.activated_at"),
     updatedAt: asDate(row.updated_at, "subscriptions.updated_at"),
-  })).sort((a, b) => a.sessionId.localeCompare(b.sessionId));
+  })).sort((a, b) => a.userId.localeCompare(b.userId));
   const targetSubscriptions = await client.subscription.findMany({
-    orderBy: { sessionId: "asc" },
-    select: { id: true, sessionId: true, status: true, activatedAt: true, updatedAt: true },
+    orderBy: { userId: "asc" },
+    select: { id: true, userId: true, status: true, activatedAt: true, updatedAt: true },
   });
   if (canonicalJson(sourceSubscriptions) !== canonicalJson(targetSubscriptions)) throw new Error("subscriptions 内容核验失败");
 }
@@ -361,7 +367,7 @@ async function importRows(client: PrismaClient, data: DataSet, recovery: Array<{
 
     await tx.subscription.createMany({ data: data.subscriptions.map((row) => ({
       id: String(row.id),
-      sessionId: String(row.session_id),
+      userId: subscriptionUserId(data, row.session_id),
       status: String(row.status) as "inactive" | "active",
       activatedAt: asNullableDate(row.activated_at, "subscriptions.activated_at"),
       updatedAt: asDate(row.updated_at, "subscriptions.updated_at"),

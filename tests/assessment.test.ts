@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { calculateAssessment, classifyBmi, validateAssessment, validateStep, type AssessmentInput } from "../src/domain.ts";
+import { ageBandForAge, calculateAssessment, classifyBmi, validateAssessment, validateStep, type AssessmentInput } from "../src/domain.ts";
 
 const assessment: AssessmentInput = {
   profile: { gender: "female", ageBand: "18_29", goal: "lose_weight", currentBuild: "plus_sized", targetBuild: "mid_sized" },
@@ -121,8 +121,11 @@ test("classifies current and target BMI using the illustrative gender thresholds
   assert.equal(classifyBmi(18.5, "female"), "normal");
   assert.equal(classifyBmi(25, "female"), "overweight");
   assert.throws(() => classifyBmi(Number.NaN, "female"), /finite positive/);
-  const mismatchedBand = validateAssessment({ ...assessment, profile: { ...assessment.profile, ageBand: "30_39" } });
-  assert.equal(mismatchedBand.profile.ageBand, "30_39");
+  assert.throws(() => validateAssessment({ ...assessment, profile: { ...assessment.profile, ageBand: "30_39" } }), /年龄区间与精确年龄不一致/);
+  assert.equal(ageBandForAge(18), "18_29");
+  assert.equal(ageBandForAge(29), "18_29");
+  assert.equal(ageBandForAge(30), "30_39");
+  assert.equal(ageBandForAge(50), "50_plus");
 
   const maleYoung = calculateAssessment({
     profile: { ...assessment.profile, gender: "male", ageBand: "18_29" },

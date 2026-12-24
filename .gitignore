@@ -24,3 +24,4 @@ prisma/.verify-*.sql
 .env
 .env.*
 !.env.example
+vercel-recovery-codes*

@@ -4,9 +4,12 @@ import { AppError, calculateAssessment, validateAssessment, validatePartialStep,
 
 type StoredResult = AssessmentResult & { createdAt: string };
 const SESSION_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+// Anonymous user identity lasts longer than a single assessment session so a
+// subscription and entitlements survive session expiry, logout or a new tab.
+const USER_TOKEN_TTL_MS = 180 * 24 * 60 * 60 * 1000;
 // Interactive transactions against managed PostgreSQL can take several seconds
 // when the database is remote. Keep a wider budget than Prisma's 5 s default so
-// /api/pay and the checkout path do not fail with P2028 on slower networks.
+// payment and checkout do not fail with P2028 on slower networks.
 const TRANSACTION_OPTIONS = { maxWait: 10_000, timeout: 30_000 } as const;
 
 function hashToken(token: string): string {
@@ -35,7 +38,11 @@ function toStoredResult(row: AssessmentResultRow): StoredResult {
 export class Store {
   db: PrismaClient;
 
-  constructor(databaseUrl = process.env.DATABASE_URL) {
+  constructor(databaseUrl = process.env.DATABASE_URL, client?: PrismaClient) {
+    if (client) {
+      this.db = client;
+      return;
+    }
     if (!databaseUrl) throw new Error("DATABASE_URL is required");
     this.db = new PrismaClient({ datasourceUrl: databaseUrl });
   }
@@ -44,21 +51,50 @@ export class Store {
     await this.db.$disconnect();
   }
 
-  async createSession(): Promise<{ token: string; session: { id: string; status: string; version: number } }> {
+  async createSession(userToken?: string, options: { isDemo?: boolean } = {}): Promise<{ token: string; userToken: string; session: { id: string; status: string; version: number } }> {
     const sessionId = randomUUID();
     const token = randomUUID() + randomUUID().replaceAll("-", "");
-    const now = timestamp();
-    const expiresAt = new Date(Date.parse(now) + SESSION_TOKEN_TTL_MS);
-    const session = await this.db.$transaction(async (tx) => {
-      const user = await tx.user.create({ data: {} });
-      const created = await tx.assessmentSession.create({
-        data: { id: sessionId, userId: user.id, questionnaireVersion: "v2", updatedAt: new Date(now) },
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + SESSION_TOKEN_TTL_MS);
+    const created = await this.db.$transaction(async (tx) => {
+      let userId: string | undefined;
+      if (userToken) {
+        const existing = await tx.userToken.findUnique({
+          where: { tokenHash: hashToken(userToken) },
+          select: { userId: true, revokedAt: true, expiresAt: true },
+        });
+        if (existing && !existing.revokedAt && existing.expiresAt > now) userId = existing.userId;
+      }
+
+      let issuedUserToken: string | undefined;
+      if (!userId) {
+        const user = await tx.user.create({ data: {} });
+        issuedUserToken = randomUUID() + randomUUID().replaceAll("-", "");
+        await tx.userToken.create({
+          data: { tokenHash: hashToken(issuedUserToken), userId: user.id, expiresAt: new Date(now.getTime() + USER_TOKEN_TTL_MS) },
+        });
+        await tx.subscription.create({ data: { userId: user.id, updatedAt: now } });
+        userId = user.id;
+      } else {
+        // Users created before user-scoped subscriptions may not have a row yet.
+        await tx.subscription.upsert({
+          where: { userId },
+          create: { userId, updatedAt: now },
+          update: {},
+        });
+      }
+
+      const session = await tx.assessmentSession.create({
+        data: { id: sessionId, userId, questionnaireVersion: "v2", isDemo: options.isDemo ?? false, updatedAt: now },
       });
-      await tx.sessionToken.create({ data: { tokenHash: hashToken(token), sessionId: created.id, expiresAt } });
-      await tx.subscription.create({ data: { sessionId: created.id, updatedAt: new Date(now) } });
-      return created;
+      await tx.sessionToken.create({ data: { tokenHash: hashToken(token), sessionId: session.id, expiresAt } });
+      return { session, userToken: issuedUserToken ?? userToken ?? "" };
     }, TRANSACTION_OPTIONS);
-    return { token, session: { id: session.id, status: session.status, version: session.version } };
+    return {
+      token,
+      userToken: created.userToken,
+      session: { id: created.session.id, status: created.session.status, version: created.session.version },
+    };
   }
 
   private async findSession(token: string | undefined): Promise<AssessmentSessionRow> {
@@ -93,7 +129,7 @@ export class Store {
     const session = await this.findSession(token);
     const [rows, subscription, result] = await Promise.all([
       this.db.assessmentAnswer.findMany({ where: { sessionId: session.id } }),
-      this.db.subscription.findUnique({ where: { sessionId: session.id } }),
+      this.db.subscription.findUnique({ where: { userId: session.userId } }),
       this.db.assessmentResult.findUnique({ where: { sessionId: session.id }, select: { id: true } }),
     ]);
     const contact = await this.db.questionnaireContact.findUnique({ where: { sessionId: session.id } });
@@ -191,6 +227,14 @@ export class Store {
       const partial: Record<string, unknown> = {};
       for (const row of rows) partial[row.stepKey] = row.data;
       const input = validateAssessment(partial);
+      const consent = await tx.healthConsent.findFirst({
+        where: { sessionId: session.id, consentType: "health_data" },
+        orderBy: { createdAt: "desc" },
+        select: { status: true },
+      });
+      if (!consent || consent.status !== "granted") {
+        throw new AppError(422, "HEALTH_CONSENT_REQUIRED", "提交测评前需要先同意健康数据处理说明", { field: "health_consent" });
+      }
       const calculated = calculateAssessment(input, now);
       const writtenAt = new Date();
       const created = await tx.assessmentResult.create({
@@ -209,7 +253,7 @@ export class Store {
       });
       await tx.assessmentSession.update({ where: { id: session.id }, data: { status: "completed", version: { increment: 1 }, updatedAt: writtenAt } });
       return toStoredResult(created);
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, ...TRANSACTION_OPTIONS });
     return result;
   }
 
@@ -217,92 +261,55 @@ export class Store {
     const session = await this.findSession(token);
     const [row, subscription] = await Promise.all([
       this.db.assessmentResult.findUnique({ where: { sessionId: session.id } }),
-      this.db.subscription.findUnique({ where: { sessionId: session.id }, select: { status: true } }),
+      this.db.subscription.findUnique({ where: { userId: session.userId }, select: { status: true } }),
     ]);
     if (!row) throw new AppError(409, "RESULT_NOT_READY", "请先完成测评，生成评估结果");
     return { member: subscription?.status === "active", result: toStoredResult(row) };
   }
 
   /**
-   * Read-only result lookup by session ID for the allowlisted public demo
-   * endpoint. Authorization (which session IDs are public) lives in the API
-   * handler; this method is not used by any cookie-authenticated route.
+   * Read-only result lookup for the public demo endpoint. Only sessions
+   * explicitly marked with `isDemo` are reachable; all others look like 404.
+   * Membership is resolved from the session owner's user-level subscription.
    */
   async resultBySessionId(sessionId: string): Promise<{ member: boolean; result: StoredResult }> {
-    const session = await this.db.assessmentSession.findUnique({ where: { id: sessionId }, select: { id: true } });
-    if (!session) throw new AppError(404, "DEMO_SESSION_NOT_FOUND", "找不到该演示 session");
+    const session = await this.db.assessmentSession.findUnique({ where: { id: sessionId }, select: { id: true, userId: true, isDemo: true } });
+    if (!session || !session.isDemo) throw new AppError(404, "DEMO_SESSION_NOT_FOUND", "找不到该演示 session");
     const [row, subscription] = await Promise.all([
       this.db.assessmentResult.findUnique({ where: { sessionId: session.id } }),
-      this.db.subscription.findUnique({ where: { sessionId: session.id }, select: { status: true } }),
+      this.db.subscription.findUnique({ where: { userId: session.userId }, select: { status: true } }),
     ]);
     if (!row) throw new AppError(409, "RESULT_NOT_READY", "该演示 session 尚未完成测评");
     return { member: subscription?.status === "active", result: toStoredResult(row) };
   }
 
-  async pay(token: string | undefined): Promise<{ status: "active"; activatedAt: string; sessionId: string }> {
+  /**
+   * Lightweight mock payment callback: idempotently activates the session
+   * owner's subscription. The explicit UI checkout path (offers -> orders ->
+   * simulate-payment) still records payment events, orders and entitlements.
+   */
+  async pay(token: string | undefined): Promise<{ status: "active"; activatedAt: string; sessionId: string; userId: string }> {
     const session = await this.findSession(token);
     const result = await this.db.assessmentResult.findUnique({ where: { sessionId: session.id }, select: { id: true } });
     if (!result) throw new AppError(409, "RESULT_NOT_READY", "生成测评结果后才能继续支付");
-    const current = await this.db.subscription.findUnique({ where: { sessionId: session.id } });
-    if (!current) throw new AppError(500, "SUBSCRIPTION_MISSING", "测评订阅记录不存在");
-    if (current.status !== "active") {
-      // Keep the original endpoint as a compatibility shim, but send it through
-      // the same offer -> order -> payment_event -> entitlement path as the UI.
-      // New clients should use the explicit order endpoints instead.
-      let pending = await this.db.order.findFirst({
-        where: { sessionId: session.id, status: "payment_pending" },
-        orderBy: { createdAt: "desc" },
-      });
-      if (!pending) {
-        const plan = await this.db.planCatalog.findFirst({ where: { active: true }, orderBy: { periodDays: "asc" } });
-        if (!plan) throw new AppError(500, "PLAN_CATALOG_NOT_READY", "方案目录尚未初始化");
-        const listPrice = plan.demoListPriceMinor;
-        const discount = Number(plan.demoDiscountPercent);
-        if (listPrice <= 0 || !Number.isFinite(discount) || discount < 0 || discount >= 100) {
-          throw new AppError(500, "PLAN_PRICE_NOT_READY", "方案价格配置无效");
-        }
-        const now = new Date();
-        const finalPrice = Math.round(listPrice * (1 - discount / 100));
-        pending = await this.db.$transaction(async (tx) => {
-          const exposure = await tx.offerExposure.create({
-            data: {
-              sessionId: session.id,
-              planId: plan.id,
-              planKeySnapshot: plan.planKey,
-              periodDaysSnapshot: plan.periodDays,
-              currency: "CNY",
-              listPriceMinor: listPrice,
-              discountPercent: discount,
-              finalPriceMinor: finalPrice,
-              source: "mock-legacy-api",
-              experimentKey: "demo-v1-legacy",
-              shownAt: now,
-            },
-          });
-          return tx.order.create({
-            data: {
-              sessionId: session.id,
-              offerExposureId: exposure.id,
-              status: "payment_pending",
-              provider: "alipay",
-              amountMinor: finalPrice,
-              currency: "CNY",
-              paymentIntentRef: `mock_legacy_${randomUUID()}`,
-              planSnapshot: { planKey: plan.planKey, displayName: plan.displayName, periodDays: plan.periodDays, content: plan.contentJson as Prisma.InputJsonValue },
-              pricingSnapshot: { source: "mock-legacy-api", listPriceMinor: listPrice, discountPercent: String(discount), finalPriceMinor: finalPrice, currency: "CNY", offerExposureId: exposure.id, shownAt: now.toISOString(), expiresAt: null },
-            },
-          });
-        }, TRANSACTION_OPTIONS);
+
+    const now = new Date();
+    const subscription = await this.db.$transaction(async (tx) => {
+      const existing = await tx.subscription.findUnique({ where: { userId: session.userId } });
+      if (!existing) {
+        return tx.subscription.create({ data: { userId: session.userId, status: "active", activatedAt: now, updatedAt: now } });
       }
-      await this.simulateOrderPayment(token, pending.id);
-    }
-    const subscription = await this.db.subscription.findUnique({ where: { sessionId: session.id } });
-    return { status: "active", activatedAt: subscription?.activatedAt?.toISOString() ?? timestamp(), sessionId: session.id };
+      if (existing.status === "active") return existing;
+      return tx.subscription.update({
+        where: { userId: session.userId },
+        data: { status: "active", activatedAt: now, updatedAt: now },
+      });
+    }, TRANSACTION_OPTIONS);
+    return { status: "active", activatedAt: subscription.activatedAt?.toISOString() ?? timestamp(), sessionId: session.id, userId: session.userId };
   }
 
   /**
-   * Optional consent placeholder. The UI does not force this step in the
-   * interview prototype, but the record is ready for a real privacy gate.
+   * Health-data consent is required before an assessment can be completed.
    */
   async saveHealthConsent(token: string | undefined, raw: unknown): Promise<Record<string, unknown>> {
     const session = await this.findSession(token);
@@ -523,15 +530,21 @@ export class Store {
         update: {},
       });
       const activeOrder = await tx.order.update({ where: { id: order.id }, data: { status: "active", paidAt: now, updatedAt: now, notificationStatus: noticeStatus, notificationAttemptedAt: null } });
-      await tx.subscription.update({
-        where: { sessionId: session.id },
-        data: { status: "active", activatedAt: now, updatedAt: now },
-      });
+      const subscription = await tx.subscription.findUnique({ where: { userId: session.userId } });
+      if (!subscription) {
+        await tx.subscription.create({ data: { userId: session.userId, status: "active", activatedAt: now, updatedAt: now } });
+      } else if (subscription.status !== "active") {
+        await tx.subscription.update({
+          where: { userId: session.userId },
+          data: { status: "active", activatedAt: now, updatedAt: now },
+        });
+      }
       const content = order.offerExposure.plan.contentJson as Record<string, unknown>;
       await tx.entitlement.upsert({
         where: { orderId_entitlementKey: { orderId: order.id, entitlementKey: "starter-wellness-plan" } },
         create: {
           orderId: order.id,
+          userId: session.userId,
           sessionId: session.id,
           entitlementKey: "starter-wellness-plan",
           status: "active",
@@ -562,7 +575,7 @@ export class Store {
   async getEntitlements(token: string | undefined): Promise<Record<string, unknown>> {
     const session = await this.findSession(token);
     const rows = await this.db.entitlement.findMany({
-      where: { sessionId: session.id },
+      where: { userId: session.userId },
       orderBy: { grantedAt: "asc" },
       select: { entitlementKey: true, status: true, grantedAt: true, revokedAt: true, contentJson: true },
     });
@@ -573,5 +586,45 @@ export class Store {
       revokedAt: row.revokedAt?.toISOString() ?? null,
       content: row.contentJson,
     })) };
+  }
+
+  /** Direct owner-scoped lookup; never relies on the 5-order summary list. */
+  async getOrder(token: string | undefined, orderId: string): Promise<Record<string, unknown>> {
+    const session = await this.findSession(token);
+    if (!/^[0-9a-f-]{36}$/i.test(orderId)) throw new AppError(404, "ORDER_NOT_FOUND", "找不到该订单");
+    const order = await this.db.order.findFirst({
+      where: { id: orderId, sessionId: session.id },
+      select: { id: true, status: true, provider: true, amountMinor: true, currency: true, createdAt: true, paidAt: true, notificationStatus: true },
+    });
+    if (!order) throw new AppError(404, "ORDER_NOT_FOUND", "找不到该订单");
+    return order;
+  }
+
+  /** Readiness check used by /api/health; verifies the database is reachable. */
+  async ping(): Promise<void> {
+    await this.db.$queryRaw`SELECT 1`;
+  }
+
+  /**
+   * Fixed-window rate limit persisted in PostgreSQL so it is shared across
+   * serverless instances. The key normally includes the client IP and route.
+   */
+  async consumeRateLimit(key: string, limit: number, windowMs: number): Promise<{ allowed: boolean; retryAfterSeconds: number }> {
+    if (!Number.isInteger(limit) || limit < 1) throw new Error("Rate limit must be a positive integer");
+    const now = new Date();
+    const windowStartMs = Math.floor(now.getTime() / windowMs) * windowMs;
+    const windowStart = new Date(windowStartMs);
+    const rows = await this.db.$queryRaw<Array<{ count: number }>>`
+      INSERT INTO "api_rate_limits" ("key", "window_start", "count", "updated_at")
+      VALUES (${key}, ${windowStart}, 1, ${now})
+      ON CONFLICT ("key") DO UPDATE SET
+        "count" = CASE WHEN "api_rate_limits"."window_start" < ${windowStart} THEN 1 ELSE "api_rate_limits"."count" + 1 END,
+        "window_start" = CASE WHEN "api_rate_limits"."window_start" < ${windowStart} THEN ${windowStart} ELSE "api_rate_limits"."window_start" END,
+        "updated_at" = ${now}
+      RETURNING "count"
+    `;
+    const count = Number(rows[0]?.count ?? 0);
+    const retryAfterSeconds = Math.max(1, Math.ceil((windowStartMs + windowMs - now.getTime()) / 1000));
+    return { allowed: count <= limit, retryAfterSeconds };
   }
 }

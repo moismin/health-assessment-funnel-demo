@@ -19,8 +19,13 @@
     "db:import-local:cloud": "node --env-file=.env.migration.local --experimental-strip-types scripts/migrate-local-pglite.ts",
     "db:verify-local-import:cloud": "node --env-file=.env.migration.local --experimental-strip-types scripts/migrate-local-pglite.ts --verify-only",
     "db:check-cloud": "node --env-file=.env.migration.local --experimental-strip-types scripts/check-prisma-target.ts",
+    "db:migrate:pending:cloud": "node --env-file=.env.migration.local --experimental-strip-types scripts/apply-pending-cloud-migrations.ts",
     "db:migrate:cloud": "node --env-file=.env.migration.local --experimental-strip-types scripts/migrate-cloud-schema.ts",
     "db:migrate:cloud:funnel": "node --env-file=.env.migration.local --experimental-strip-types scripts/apply-cloud-migration.ts",
+    "demo:seed": "node --experimental-strip-types scripts/seed-demo-sessions.ts",
+    "demo:seed:cloud": "node --env-file=.env.migration.local --experimental-strip-types scripts/seed-demo-sessions.ts",
+    "demo:cleanup": "node --experimental-strip-types scripts/cleanup-demo-data.ts",
+    "demo:cleanup:apply": "node --experimental-strip-types scripts/cleanup-demo-data.ts --apply",
     "test": "node --experimental-strip-types tests/run.ts",
     "test:e2e": "playwright test",
     "typecheck": "tsc --noEmit"

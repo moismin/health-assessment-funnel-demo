@@ -227,6 +227,9 @@ export function validateAssessment(raw: unknown): AssessmentInput {
   if (profile.goal === "maintain" && Math.abs(body.targetWeightKg - body.weightKg) - body.weightKg * 0.03 > 1e-9) {
     throw new AppError(422, "VALIDATION_ERROR", "维持体重时，目标体重需与当前体重相差不超过 3%", { field: "targetWeightKg" });
   }
+  if (ageBandForAge(body.age) !== profile.ageBand) {
+    throw new AppError(422, "VALIDATION_ERROR", "年龄区间与精确年龄不一致", { field: "ageBand", expectedAgeBand: ageBandForAge(body.age) });
+  }
   return { profile, body, activity };
 }
 

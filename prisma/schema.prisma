@@ -38,11 +38,26 @@ enum ConsentStatus {
 }
 
 model User {
-  id        String              @id @default(uuid()) @db.Uuid
-  createdAt DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
-  sessions  AssessmentSession[]
+  id           String              @id @default(uuid()) @db.Uuid
+  createdAt    DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  sessions     AssessmentSession[]
+  tokens       UserToken[]
+  subscription Subscription?
+  entitlements Entitlement[]
 
   @@map("users")
+}
+
+model UserToken {
+  tokenHash String    @id @map("token_hash") @db.Char(64)
+  userId    String    @map("user_id") @db.Uuid
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(6)
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(6)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId], map: "idx_user_tokens_user")
+  @@map("user_tokens")
 }
 
 model AssessmentSession {
@@ -51,13 +66,13 @@ model AssessmentSession {
   status               SessionStatus         @default(draft)
   version              Int                   @default(0)
   questionnaireVersion String                @default("v1") @map("questionnaire_version")
+  isDemo               Boolean               @default(false) @map("is_demo")
   createdAt            DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt            DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
   user                 User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
   tokens               SessionToken[]
   answers              AssessmentAnswer[]
   result               AssessmentResult?
-  subscription         Subscription?
   healthConsents       HealthConsent[]
   contact              QuestionnaireContact?
   offerExposures       OfferExposure[]
@@ -271,6 +286,7 @@ model PaymentEvent {
 model Entitlement {
   id             String            @id @default(uuid()) @db.Uuid
   orderId        String            @map("order_id") @db.Uuid
+  userId         String            @map("user_id") @db.Uuid
   sessionId      String            @map("session_id") @db.Uuid
   entitlementKey String            @map("entitlement_key") @db.VarChar(100)
   status         String            @default("active") @db.VarChar(30)
@@ -278,20 +294,31 @@ model Entitlement {
   revokedAt      DateTime?         @map("revoked_at") @db.Timestamptz(6)
   contentJson    Json              @map("content_json") @db.JsonB
   order          Order             @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  user           User              @relation(fields: [userId], references: [id], onDelete: Cascade)
   session        AssessmentSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
 
   @@unique([orderId, entitlementKey], map: "entitlements_order_key_key")
   @@index([sessionId, status], map: "idx_entitlements_session_status")
+  @@index([userId, status], map: "idx_entitlements_user_status")
   @@map("entitlements")
 }
 
 model Subscription {
   id          String             @id @default(uuid()) @db.Uuid
-  sessionId   String             @unique @map("session_id") @db.Uuid
+  userId      String             @unique @map("user_id") @db.Uuid
   status      SubscriptionStatus @default(inactive)
   activatedAt DateTime?          @map("activated_at") @db.Timestamptz(6)
   updatedAt   DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
-  session     AssessmentSession  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  user        User               @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@map("subscriptions")
+}
+
+model ApiRateLimit {
+  key         String   @id @db.VarChar(200)
+  windowStart DateTime @map("window_start") @db.Timestamptz(6)
+  count       Int
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("api_rate_limits")
 }
